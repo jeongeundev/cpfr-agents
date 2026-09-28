@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx
 from google.adk.agents import LlmAgent
+from google.adk.models.base_llm import BaseLlm
 
 from cpfr.manufacturer.tools import build_tools
 
@@ -44,7 +45,7 @@ def build_agent(
     retailer_url: str,
     token: str,
     as_of: dt.date | str | None = None,
-    model: str = DEFAULT_MODEL,
+    model: str | BaseLlm = DEFAULT_MODEL,
     http_client: httpx.AsyncClient | None = None,
 ) -> LlmAgent:
     """An agent reading `data_dir`/manufacturer up to `as_of`, asking the retailer at `retailer_url`."""

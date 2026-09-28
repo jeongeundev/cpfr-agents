@@ -146,7 +146,7 @@
 | `cancel_retailer_request(request_id)` | 작업 번호(UUID) | 공통 반환 |
 
 - `ask_retailer` 검사: 요청 코드, 자사 UPC(생략·빈 목록 = 전체), 자사 카테고리(생략 = 전체), 날짜 형식·주 종료일·`start ≤ end`, 요청 종류에 맞지 않는 인자. 어기면 아무것도 보내지 않고 `invalid`.
-- 보내는 문장은 `tools.REQUEST_TEMPLATE`(영어, 생략한 값은 `all`/`any`)과 재개용 `tools.CHECK_TEXT` 뿐이다.
+- 보내는 문장은 `tools.REQUEST_TEMPLATE`(영어, 생략한 값은 `all`/`any`)과 재개용 `tools.CHECK_TEXT` 뿐이다. 유통사 지시문이 `all`/`any` 를 인자 생략으로 읽도록 짝을 맞춰 두었다.
 - **공통 반환**: `status` ∈ {`completed`, `waiting_approval`, `rejected`, `canceled`, `failed`, `invalid`}, `request_id`(작업이 없으면 null), `text`(유통사 문장, 신뢰하지 않음), `results`(자기 기준 주 뒤 행을 뺀 `policy_results.results`), `retailer_as_of`, `as_of_mismatch`(한쪽만 null 인 경우 포함해 기준 주가 다르면 true), `dropped_rows`, `reason`(실패·invalid 이유, 그 밖에는 null). 401, 없는 작업, 끝난 작업에 재전송, 통신 오류, `policy_results` 가 없거나 둘 이상이면 `failed`.
 
 ## 평가 함수 (평가자 전용)

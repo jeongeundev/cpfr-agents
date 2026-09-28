@@ -10,6 +10,7 @@ dependencies = [
     "openpyxl>=3.1",
     "certifi>=2026.7.22",
     "google-adk[a2a]>=2.10.0",
+    "a2a-sdk[http-server]>=1.1.5,<2",
 ]
 
 [dependency-groups]

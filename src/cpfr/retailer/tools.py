@@ -234,7 +234,7 @@ def build_tools(requester: str, data_dir: Path | str, as_of: dt.date | str | Non
 def release_approved(requester: str, data_dir: Path | str, approval_id: str) -> dict | None:
     """Release the rows of one owner-approved store-level request, at most once.
 
-    Order (spec flow 4):
+    Order:
       1. Load the record. Unknown id or another requester's record -> KeyError. A record
          that is not `approved` -> None (nothing released, nothing written).
       2. Recheck the policy with the record's params. If it is no longer needs_approval,

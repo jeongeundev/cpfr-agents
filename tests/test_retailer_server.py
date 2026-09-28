@@ -752,6 +752,34 @@ def test_release_error_fails_the_task(app, model, retailer_data_dir, monkeypatch
         "abandoned", "release_failed")
 
 
+def test_release_error_stops_later_releases_in_the_task(app, model, retailer_data_dir, monkeypatch):
+    model.script = [[_store_level(upcs=[1001]), _store_level(upcs=[1002])], "two waiting"]
+    real_pos = store.RetailerStore.pos
+    calls = []
+
+    def fail_first(self, **kw):
+        calls.append(kw)
+        if len(calls) == 1:
+            raise OSError("disk gone")
+        return real_pos(self, **kw)
+
+    async def body():
+        async with Client(app) as c:
+            first = await c.task("both")
+            a, b = (i["approval_id"] for i in _table(first)["results"])
+            approvals.transition(retailer_data_dir, a, "approved")
+            approvals.transition(retailer_data_dir, b, "approved")
+            monkeypatch.setattr(store.RetailerStore, "pos", fail_first)
+            return await c.task("news?", task_id=first["id"]), a, b
+
+    task, a, b = asyncio.run(_with_result(body))
+    assert _state(task) == "TASK_STATE_FAILED"
+    assert all(i["rows"] == [] for i in _table(task)["results"])
+    assert approvals.get(retailer_data_dir, a)["state"] == "abandoned"
+    assert approvals.get(retailer_data_dir, b)["state"] == "approved"
+    assert [l for l in _audit(retailer_data_dir) if l["decision"] == "allow"] == []
+
+
 # --- cancel and owner decisions racing a running turn or release ----------------------------
 
 

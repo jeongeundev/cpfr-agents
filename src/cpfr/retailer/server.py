@@ -353,7 +353,7 @@ class RetailerExecutor(AgentExecutor):
         if run.cancelling:
             await self._cancel_now(key, run, updater)
             return
-        # The owner may already have decided while the turn ran (spec flow 5 applies as on resume).
+        # The owner may already have decided while the turn ran; the same end-state rules as on resume apply.
         records = self._records(requester, task_id)
         self._owner_rejected(run.results, records)
         await self._publish(updater, run.results)
@@ -369,7 +369,8 @@ class RetailerExecutor(AgentExecutor):
             await self._finish(key, run, updater.complete, updater, reply)
 
     async def _resume(self, key, run: _TaskRun, updater: TaskUpdater) -> None:
-        """A follow-up to a task waiting for approval (spec flow 4-5). No model, message ignored."""
+        """A follow-up to a task waiting for approval: release approved records, report rejected
+        ones, decide the task state. No model runs and the message content is ignored."""
         requester, task_id = key
         results = run.results
         records = {r["approval_id"]: r for r in self._records(requester, task_id)}
@@ -387,7 +388,8 @@ class RetailerExecutor(AgentExecutor):
             except Exception:
                 logger.exception("release failed for approval %s", record["approval_id"])
                 release_failed = True
-                continue
+                # The task ends failed; later approved records are not released into it.
+                break
             if released is not None:
                 results[i] = released
         current = self._records(requester, task_id)
@@ -415,7 +417,7 @@ class RetailerExecutor(AgentExecutor):
         await self._finish(key, run, end, updater, text)
 
     async def cancel(self, context: RequestContext, event_queue) -> None:
-        """Requester cancel (spec flow 6). Waits for a running turn or release of the task, so
+        """Requester cancel. Waits for a running turn or release of the task, so
         every open record ends cancelled and released rows are published before the end."""
         requester = _requester_of(context.call_context)
         key = (requester, context.task_id)

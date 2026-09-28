@@ -139,6 +139,25 @@ def test_chain_request_returns_exactly_the_policy_result(flow_dir):
     assert len(item["rows"]) == line["rows"]
 
 
+def test_wrong_token_fails_and_is_audited_without_the_token(flow_dir):
+    retailer = ScriptedLlm(script=["never called"])
+
+    async def go():
+        async with _connected(flow_dir, retailer) as http:
+            t = {f.__name__: f for f in mtools.build_tools(flow_dir, URL, "wrong-token", as_of=AS_OF, http_client=http)}
+            asked = await t["ask_retailer"]("own_chain_weekly", upcs=[1001])
+            checked = await t["check_retailer_request"]("00000000-0000-4000-8000-000000000000")
+            return asked, checked
+
+    asked, checked = asyncio.run(go())
+    assert (asked["status"], asked["request_id"], asked["results"]) == ("failed", None, [])
+    assert checked["status"] == "failed"
+    assert retailer.requests == []
+    lines = _audit(flow_dir)
+    assert [(l["requester"], l["decision"], l["reason"]) for l in lines] == [(None, "deny", "unauthenticated")] * 2
+    assert "wrong-token" not in audit.audit_path(flow_dir).read_text()
+
+
 # --- b. store-level request: wait, owner approves, check, rows arrive once ------------------
 
 

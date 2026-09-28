@@ -91,7 +91,7 @@ uv run adk web agents                # 또는 로컬 웹 화면(브라우저에�
 4. ③(매장별) 요청이 대기 중이면 유통사 담당자가 승인·거절한다(터미널 3).
 
    ```bash
-   uv run python -m cpfr.retailer.approvals list          # --all 이면 끝난 기록도
+   uv run python -m cpfr.retailer.approvals list          # pending·approved 기록. --all 이면 끝난 기록도, --data-dir 로 경로 변경
    uv run python -m cpfr.retailer.approvals approve <번호> # 경고를 보여 주고 승인
    uv run python -m cpfr.retailer.approvals reject <번호>
    ```

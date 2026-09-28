@@ -36,8 +36,10 @@
 - `policy` 는 순수 함수다. POS 프레임 컬럼은 `store.POS_COLUMNS`(판매 행 + `segment, manufacturer, category`)다. `compute` 가 기간·UPC·카테고리 필터를 다시 적용하므로, 넓게 조회한 프레임을 넘겨도 결과는 같다.
 - `tools` 는 ①②③에서 자사 UPC 전체를 조회하고 `compute` 가 좁힌다. ④는 카테고리별로 조회해 합친다. 반환값은 JSON 직렬화 가능한 순수 Python 값(날짜 `YYYY-MM-DD`, NaN → None)이다.
 - `approvals` 는 `approvals.json` 을 디렉터리 `flock` 아래에서 읽고, 임시 파일 + `os.replace` 로 쓴다. 승인·거절·취소·정리 전이의 감사 줄도 여기서 쓴다(`released` 는 제외).
-- `server` 는 a2a-sdk `DefaultRequestHandler` 에 직접 만든 `RetailerExecutor` 를 붙인다. 요청자별 ADK `InMemoryRunner` 를 쓰고, 세션 번호는 (요청자, 대화 번호)의 해시다. 작업 저장소는 요청자 키 `InMemoryTaskStore` 다. 작업마다 잠금이 있어 취소는 실행 중인 턴·내보내기를 기다린다. ADK `to_a2a` 를 쓰지 않는 이유는 `docs/engineering-notes.md` 에 있다.
-- `agent.build_agent` 는 모델을 부르지 않고 에이전트 객체만 만든다. `model` 에 문자열 대신 ADK `BaseLlm` 을 줄 수 있다(테스트의 가짜 모델). 지시문은 요청자 이름만 `str.format` 으로 넣고 중괄호를 남기지 않는다(ADK 가 `{이름}` 을 상태 치환으로 읽는다).
+- `server` 는 a2a-sdk `DefaultRequestHandler` 에 직접 만든 `RetailerExecutor` 를 붙인다. 요청자별 ADK `InMemoryRunner` 를 쓰고, 세션 번호는 (요청자, 대화 번호)의 해시다. 작업 저장소는 요청자 키 `InMemoryTaskStore` 다. 작업마다 잠금이 있어 취소는 실행 중인 턴·내보내기를 기다린다. ADK `to_a2a` 를 쓰지 않는 이유: 그 기본값은 요청자가 고른 대화 번호로 세션을 찾고, 요청자가 특정 확장을 요청하면 요청자가 보낸 도구 결과를 모델에 넘기는 재개 경로로 바뀐다. 두 경우 모두 요청자 격리와 승인 판정을 깬다.
+- 같은 요청자가 같은 대화 번호로 작업 둘을 동시에 보내면 두 작업이 ADK 세션 하나를 나눠 써 모델 대화 기록이 섞일 수 있다. 결과 표와 승인 기록은 작업마다 따로라 섞이지 않고, 다른 요청자와는 섞이지 않는다.
+- 재개 중 한 기록의 내보내기가 실패하면 그 작업의 나머지 approved 기록은 내보내지 않는다(작업은 실패로 끝나고 기록은 approved 로 남는다).
+- `agent.build_agent` 는 모델을 부르지 않고 에이전트 객체만 만든다. `model` 에 문자열 대신 ADK `BaseLlm` 을 줄 수 있다(테스트의 가짜 모델). 지시문에는 제조사 문장 틀의 `all`/`any` 를 인자 생략으로 읽으라는 문장이 있다. `cpfr.manufacturer.tools.REQUEST_TEMPLATE` 과 짝이므로 한쪽을 바꾸면 다른 쪽도 바꾼다. 지시문은 요청자 이름만 `str.format` 으로 넣고 중괄호를 남기지 않는다(ADK 가 `{이름}` 을 상태 치환으로 읽는다).
 
 ## 테스트
 
