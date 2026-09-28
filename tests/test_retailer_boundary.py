@@ -18,11 +18,7 @@ SCAN_DIRS = [
 FORBIDDEN_MODULES = {f"cpfr.data.{m}" for m in ("inject", "backtest", "owners", "build", "fetch")}
 FORBIDDEN_PATH_PARTS = {"raw", "manufacturer"}
 FORBIDDEN_PATH_STRINGS = ("data/raw", "data/manufacturer")
-KNOWN_MODULES = {"store", "policy", "audit", "tools", "agent"}
-
-
-def _is_forbidden(module: str) -> bool:
-    return any(module == f or module.startswith(f + ".") for f in FORBIDDEN_MODULES)
+KNOWN_MODULES = {"store", "policy", "audit", "tools", "agent", "approvals", "server"}
 
 
 def _resolve_relative(package: str, level: int, module: str | None) -> str:
@@ -38,8 +34,22 @@ def _const_str(node: ast.AST) -> str | None:
     return None
 
 
-def check_source(source: str, package: str) -> list[str]:
-    """Return a list of boundary violations found in `source` (a module inside `package`)."""
+def check_source(
+    source: str,
+    package: str,
+    *,
+    forbidden_modules=FORBIDDEN_MODULES,
+    forbidden_path_parts=FORBIDDEN_PATH_PARTS,
+    forbidden_path_strings=FORBIDDEN_PATH_STRINGS,
+) -> list[str]:
+    """Return a list of boundary violations found in `source` (a module inside `package`).
+
+    The rule sets default to the retailer's; other owners' checks pass their own.
+    """
+
+    def _is_forbidden(module: str) -> bool:
+        return any(module == f or module.startswith(f + ".") for f in forbidden_modules)
+
     violations = []
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
@@ -63,14 +73,14 @@ def check_source(source: str, package: str) -> list[str]:
             args = [_const_str(a) for a in node.args]
             if name in ("import_module", "__import__") and args and args[0] and _is_forbidden(args[0]):
                 violations.append(f"line {node.lineno}: {name}({args[0]!r})")
-            if name in ("join", "joinpath") and FORBIDDEN_PATH_PARTS & set(args):
+            if name in ("join", "joinpath") and forbidden_path_parts & set(args):
                 violations.append(f"line {node.lineno}: {name}(...) with a forbidden path part")
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
             for side in (node.left, node.right):
-                if _const_str(side) in FORBIDDEN_PATH_PARTS:
+                if _const_str(side) in forbidden_path_parts:
                     violations.append(f"line {node.lineno}: path part {_const_str(side)!r}")
         text = _const_str(node)
-        if text is not None and any(p in text for p in FORBIDDEN_PATH_STRINGS):
+        if text is not None and any(p in text for p in forbidden_path_strings):
             violations.append(f"line {node.lineno}: path string {text!r}")
     return violations
 
