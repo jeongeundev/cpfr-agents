@@ -52,9 +52,9 @@ def _jsonable(params: dict) -> dict:
 
 def build_tools(requester: str, data_dir: Path | str, as_of: dt.date | str | None = None) -> list[Callable]:
     """The five tools for an agent answering `requester`, seeing weeks up to `as_of` (inclusive)."""
-    as_of_date = as_of if isinstance(as_of, dt.date) or as_of is None else dt.date.fromisoformat(as_of)
+    retailer = RetailerStore(data_dir, as_of)
+    as_of_date = retailer.as_of
     as_of_text = as_of_date.isoformat() if as_of_date else None
-    retailer = RetailerStore(data_dir, as_of_date)
 
     def _request(kind: str, params: dict) -> dict:
         products = retailer.products()
@@ -84,14 +84,13 @@ def build_tools(requester: str, data_dir: Path | str, as_of: dt.date | str | Non
 
     def _allowed(kind: str, params: dict, products: pd.DataFrame) -> tuple[list[dict], int | None, int | None]:
         # decide() has validated the dates, so they parse here.
-        start = dt.date.fromisoformat(params["start"]) if params.get("start") else None
-        end = dt.date.fromisoformat(params["end"]) if params.get("end") else None
+        start, end = policy.parse_date(params.get("start")), policy.parse_date(params.get("end"))
         if as_of_date and (end is None or end > as_of_date):
             end = as_of_date
         empty = (0, None) if kind != policy.CATEGORY else (None, 0)
         if start and end and start > end:
             return [], *empty
-        own = products[products.manufacturer == requester]
+        own = policy.own_products(products, requester)
         if kind == policy.CATEGORY:
             categories = [params["category"]] if params.get("category") else sorted(set(own.category))
             pos = pd.concat([retailer.pos(category=c, start=start, end=end) for c in categories])
@@ -110,7 +109,7 @@ def build_tools(requester: str, data_dir: Path | str, as_of: dt.date | str | Non
             product_size. Use these UPCs and categories in the other tools.
         """
         products = retailer.products()
-        own = products[products.manufacturer == requester].sort_values("upc")
+        own = policy.own_products(products, requester).sort_values("upc")
         return _records(own[PRODUCT_COLUMNS])
 
     def own_chain_weekly(upcs: list[int] | None = None, start: str | None = None, end: str | None = None) -> dict:

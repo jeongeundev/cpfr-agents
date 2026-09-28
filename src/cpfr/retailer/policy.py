@@ -36,7 +36,8 @@ CATEGORY_COLUMNS = ["category_units", "category_spend", "own_units_share", "own_
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
-def _parse_date(value) -> date | None:
+def parse_date(value) -> date | None:
+    """A YYYY-MM-DD string as a date (None passes through); raises ValueError otherwise."""
     if value is None:
         return None
     if not isinstance(value, str) or not _DATE.fullmatch(value):
@@ -58,7 +59,7 @@ def _parse_upc(value) -> int:
 
 def _parse_args(kind: str, args: dict) -> dict:
     """Normalize request args; raises ValueError on any malformed value."""
-    start, end = _parse_date(args.get("start")), _parse_date(args.get("end"))
+    start, end = parse_date(args.get("start")), parse_date(args.get("end"))
     if start and end and start > end:
         raise ValueError("start > end")
     parsed = {"start": start, "end": end, "upcs": [], "category": None}
@@ -75,7 +76,8 @@ def _parse_args(kind: str, args: dict) -> dict:
     return parsed
 
 
-def _own(products: pd.DataFrame, requester: str) -> pd.DataFrame:
+def own_products(products: pd.DataFrame, requester: str) -> pd.DataFrame:
+    """The requester's own rows of the products table."""
     return products[products.manufacturer == requester]
 
 
@@ -83,7 +85,7 @@ def decide(requester: str, kind: str, args: dict, products: pd.DataFrame) -> tup
     """Judge a request without reading POS. The first matching rule wins."""
     if kind not in KINDS:
         raise ValueError(f"unknown request kind: {kind}")
-    own = _own(products, requester)
+    own = own_products(products, requester)
     if own.empty:
         return "deny", "unknown_requester"
     try:
@@ -111,7 +113,7 @@ def compute(
         raise ValueError("compute is only for allowed requests")
     parsed = _parse_args(kind, args)
     pos = _in_period(pos, parsed["start"], parsed["end"])
-    own = _own(products, requester)
+    own = own_products(products, requester)
     if kind == CATEGORY:
         categories = [parsed["category"]] if parsed["category"] else sorted(set(own.category))
         rows, hidden = _category_weekly(pos[pos.category.isin(categories)], requester)
@@ -192,10 +194,14 @@ def _category_weekly(pos: pd.DataFrame, requester: str) -> tuple[pd.DataFrame, i
     if pos.empty:
         return pd.DataFrame(columns=columns), 0
     total = pos.groupby(keys).agg(category_units=("units", "sum"), category_spend=("spend", "sum"))
-    own = pos[pos.manufacturer == requester].groupby(keys)[["units", "spend"]].sum()
+    own_pos = pos[pos.manufacturer == requester]
+    own = own_pos.groupby(keys)[["units", "spend"]].sum()
     own = own.reindex(total.index, fill_value=0)
     total["own_units_share"] = (own.units / total.category_units).where(total.category_units > 0)
     total["own_spend_share"] = (own.spend / total.category_spend).where(total.category_spend > 0)
+    # A week where ① hides any own (upc, week) would give that cell back as ④ own total − ①.
+    own_cells = _sales(own_pos, ["category", "week_end_date", "upc"])
+    thin = (own_cells.n_stores < K_MIN_STORES).groupby([own_cells.category, own_cells.week_end_date]).any()
 
     comp = pos[pos.manufacturer != requester].groupby(keys + ["manufacturer"])[["units", "spend"]].sum()
     comp_total = comp.groupby(level=keys).sum()
@@ -204,6 +210,7 @@ def _category_weekly(pos: pd.DataFrame, requester: str) -> tuple[pd.DataFrame, i
     comp_total = comp_total.reindex(total.index, fill_value=0)
     safe = (comp_total.units > 0) & (comp_total.spend > 0)
     safe &= ~dominated.reindex(total.index, fill_value=False)
+    safe &= ~thin.reindex(total.index, fill_value=False)
 
     rows = total[safe].reset_index().sort_values(keys, kind="stable").reset_index(drop=True)
     return rows[columns], int((~safe).sum())
