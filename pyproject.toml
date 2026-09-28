@@ -9,6 +9,7 @@ dependencies = [
     "pyarrow>=17",
     "openpyxl>=3.1",
     "certifi>=2026.7.22",
+    "google-adk>=2.10.0",
 ]
 
 [dependency-groups]
@@ -23,4 +24,7 @@ packages = ["src/cpfr"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["realdata: needs data/raw from scripts (skipped if absent)"]
+markers = [
+    "realdata: needs data/raw from scripts (skipped if absent)",
+    "llm: needs a Gemini API key (skipped if absent)",
+]

@@ -7,3 +7,6 @@ __pycache__/
 /data/
 
 .dryforge/
+
+# LLM API keys
+.env
