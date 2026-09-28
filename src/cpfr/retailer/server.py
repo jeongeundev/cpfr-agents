@@ -15,7 +15,8 @@ Layers, outermost first:
 - `RetailerExecutor`: runs the requester's own retailer agent (`build_agent`) through an ADK
   runner per requester, with ADK sessions keyed by (requester, context id). Only the text parts
   of a message reach the model. A follow-up message to a task waiting for approval never runs
-  the model: code decides from the approval records alone.
+  the model: code decides from the approval records alone. A cancel waits for the task's
+  running turn or release to finish, then cancels every open approval record of the task.
 
 Every response carries one `policy_results` artifact (same artifact id, replaced in place)
 holding the server's as-of week and every request-tool result of the task so far.
@@ -27,6 +28,7 @@ open by an earlier server as abandoned.
 
 import asyncio
 import contextlib
+import dataclasses
 import datetime as dt
 import hashlib
 import hmac
@@ -212,6 +214,21 @@ def _session_id(requester: str, context_id: str) -> str:
 # --- executor -------------------------------------------------------------------------------
 
 
+@dataclasses.dataclass
+class _TaskRun:
+    """Server-memory state of one requester's task.
+
+    `lock` serialises a turn or resume against cancel: a cancel waits until the running turn
+    (including every tool call it started) or release has finished, so no approval record can
+    appear after the cancel sweep and released rows are always published with the task.
+    """
+
+    lock: asyncio.Lock = dataclasses.field(default_factory=asyncio.Lock)
+    results: list[dict] = dataclasses.field(default_factory=list)
+    cancelling: bool = False
+    finished: bool = False
+
+
 class RetailerExecutor(AgentExecutor):
     """Runs one requester's retailer agent per task turn and resolves approval waits by code."""
 
@@ -222,8 +239,8 @@ class RetailerExecutor(AgentExecutor):
         self._as_of_text = self._as_of_text.isoformat() if self._as_of_text else None
         self._model = model
         self._runners: dict[str, InMemoryRunner] = {}
-        # (requester, task id) -> the task's result items so far (server memory only).
-        self._results: dict[tuple[str, str], list[dict]] = {}
+        # (requester, task id) -> state of tasks not yet ended (server memory only).
+        self._runs: dict[tuple[str, str], _TaskRun] = {}
 
     def _runner(self, requester: str) -> InMemoryRunner:
         # One runner (and session store) per requester: another requester's sessions are not
@@ -245,33 +262,70 @@ class RetailerExecutor(AgentExecutor):
     def _say(updater: TaskUpdater, text: str) -> pb.Message:
         return updater.new_agent_message([pb.Part(text=text)])
 
+    @staticmethod
+    def _owner_rejected(results: list[dict], records: list[dict]) -> None:
+        """Replace needs_approval items whose record the owner rejected by deny/owner_rejected."""
+        rejected = {r["approval_id"] for r in records if r["state"] == "rejected"}
+        for i, item in enumerate(results):
+            if item["decision"] == "needs_approval" and item["approval_id"] in rejected:
+                results[i] = {**item, "decision": "deny", "reason": "owner_rejected", "rows": [],
+                              "suppressed_cells": None, "suppressed_weeks": None}
+
+    async def _finish(self, key, run: _TaskRun, end, updater: TaskUpdater, text: str) -> None:
+        run.finished = True
+        self._runs.pop(key, None)
+        await end(self._say(updater, text))
+
+    async def _cancel_now(self, key, run: _TaskRun, updater: TaskUpdater) -> None:
+        """Cancel under the task lock: open records -> cancelled, publish the table, end canceled."""
+        requester, task_id = key
+        for record in self._records(requester, task_id):
+            if record["state"] in approvals.OPEN_STATES:
+                await asyncio.to_thread(
+                    approvals.transition, self._data_dir, record["approval_id"], "cancelled",
+                    reason="requester_cancelled",
+                )
+        await self._publish(updater, run.results)
+        await self._finish(key, run, updater.cancel, updater, TEXT_CANCELLED)
+
     async def execute(self, context: RequestContext, event_queue) -> None:
         requester = _requester_of(context.call_context)
+        key = (requester, context.task_id)
         if context.current_task is not None:
             # A follow-up may carry only the task id; the SDK then invents a fresh context id
             # for the message, so the task's own context id is used for its events.
             updater = TaskUpdater(event_queue, context.task_id, context.current_task.context_id)
-            await self._resume(requester, context, updater)
+            run = self._runs.get(key)
+            if run is None:
+                await self._publish(updater, [])
+                await updater.failed(self._say(updater, TEXT_LOST))
+                return
+            async with run.lock:
+                if not run.finished:
+                    await self._resume(key, run, updater)
             return
         updater = TaskUpdater(event_queue, context.task_id, context.context_id)
-        await event_queue.enqueue_event(
-            pb.Task(
-                id=context.task_id,
-                context_id=context.context_id,
-                status=pb.TaskStatus(state=pb.TaskState.TASK_STATE_SUBMITTED),
-                history=[context.message] if context.message else [],
+        run = self._runs.setdefault(key, _TaskRun())
+        async with run.lock:
+            if run.finished:
+                return
+            await event_queue.enqueue_event(
+                pb.Task(
+                    id=context.task_id,
+                    context_id=context.context_id,
+                    status=pb.TaskStatus(state=pb.TaskState.TASK_STATE_SUBMITTED),
+                    history=[context.message] if context.message else [],
+                )
             )
-        )
-        await self._turn(requester, context, updater)
+            await self._turn(key, run, context, updater)
 
-    async def _turn(self, requester: str, context: RequestContext, updater: TaskUpdater) -> None:
+    async def _turn(self, key, run: _TaskRun, context: RequestContext, updater: TaskUpdater) -> None:
         """One model turn. Only the message's text parts are given to the model."""
-        task_id, key = context.task_id, (requester, context.task_id)
+        requester, task_id = key
         text = "\n".join(get_text_parts(context.message.parts) if context.message else []).strip()
-        results: list[dict] = []
         if not text:
-            await self._publish(updater, results)
-            await updater.reject(self._say(updater, TEXT_NO_TEXT))
+            await self._publish(updater, run.results)
+            await self._finish(key, run, updater.reject, updater, TEXT_NO_TEXT)
             return
         runner = self._runner(requester)
         answer: list[str] = []
@@ -283,57 +337,67 @@ class RetailerExecutor(AgentExecutor):
                 app_name=APP_NAME, user_id=requester, session_id=session_id
             )
             with tools.task_context(task_id) as collected:
-                results = collected
+                run.results = collected
                 message = types.Content(role="user", parts=[types.Part(text=text)])
                 async for event in runner.run_async(user_id=requester, session_id=session.id, new_message=message):
                     if event.author != "user" and event.is_final_response() and event.content:
                         answer.extend(p.text for p in event.content.parts or [] if p.text and not p.thought)
         except Exception:
             logger.exception("retailer turn failed for task %s", task_id)
-            await self._publish(updater, results)
-            await updater.failed(self._say(updater, TEXT_TURN_FAILED))
+            if run.cancelling:
+                await self._cancel_now(key, run, updater)
+                return
+            await self._publish(updater, run.results)
+            await self._finish(key, run, updater.failed, updater, TEXT_TURN_FAILED)
             return
+        if run.cancelling:
+            await self._cancel_now(key, run, updater)
+            return
+        # The owner may already have decided while the turn ran (spec flow 5 applies as on resume).
+        records = self._records(requester, task_id)
+        self._owner_rejected(run.results, records)
+        await self._publish(updater, run.results)
+        states = [r["state"] for r in records]
         reply = "\n".join(answer).strip() or TEXT_NO_ANSWER
-        await self._publish(updater, results)
-        # Approved counts as waiting too: an approval landing before the turn ends is released
-        # by the next resume, never skipped.
-        if any(r["state"] in approvals.OPEN_STATES for r in self._records(requester, task_id)):
-            self._results[key] = results
+        if any(s in approvals.OPEN_STATES for s in states):
+            # Approved counts as waiting too: an approval landing before the turn ends is
+            # released by the next resume, never skipped.
             await updater.requires_input(self._say(updater, reply))
+        elif states and all(s == "rejected" for s in states):
+            await self._finish(key, run, updater.reject, updater, TEXT_REJECTED)
         else:
-            await updater.complete(self._say(updater, reply))
+            await self._finish(key, run, updater.complete, updater, reply)
 
-    async def _resume(self, requester: str, context: RequestContext, updater: TaskUpdater) -> None:
+    async def _resume(self, key, run: _TaskRun, updater: TaskUpdater) -> None:
         """A follow-up to a task waiting for approval (spec flow 4-5). No model, message ignored."""
-        task_id, key = context.task_id, (requester, context.task_id)
-        results = self._results.get(key)
-        if results is None:
-            await self._publish(updater, [])
-            await updater.failed(self._say(updater, TEXT_LOST))
-            return
+        requester, task_id = key
+        results = run.results
         records = {r["approval_id"]: r for r in self._records(requester, task_id)}
         release_failed = False
         for i, item in enumerate(results):
             if item["request"] != policy.OWN_STORE or item["decision"] != "needs_approval":
                 continue
             record = records.get(item["approval_id"])
-            if record is None:
+            if record is None or record["state"] != "approved":
                 continue
-            if record["state"] == "approved":
-                try:
-                    released = await asyncio.to_thread(
-                        tools.release_approved, requester, self._data_dir, record["approval_id"]
-                    )
-                except Exception:
-                    logger.exception("release failed for approval %s", record["approval_id"])
-                    release_failed = True
-                    continue
-                if released is not None:
-                    results[i] = released
-            elif record["state"] == "rejected":
-                results[i] = {**item, "decision": "deny", "reason": "owner_rejected", "rows": [],
-                              "suppressed_cells": None, "suppressed_weeks": None}
-        states = [r["state"] for r in self._records(requester, task_id)]
+            try:
+                released = await asyncio.to_thread(
+                    tools.release_approved, requester, self._data_dir, record["approval_id"]
+                )
+            except Exception:
+                logger.exception("release failed for approval %s", record["approval_id"])
+                release_failed = True
+                continue
+            if released is not None:
+                results[i] = released
+        current = self._records(requester, task_id)
+        self._owner_rejected(results, current)
+        states = [r["state"] for r in current]
+        if run.cancelling and not release_failed:
+            # A cancel waited for this release; the released rows go out in the cancelled
+            # task's table (published by _cancel_now), never silently dropped.
+            await self._cancel_now(key, run, updater)
+            return
         await self._publish(updater, results)
         if release_failed:
             end, text = updater.failed, TEXT_RELEASE_FAILED
@@ -348,21 +412,19 @@ class RetailerExecutor(AgentExecutor):
             end, text = updater.cancel, TEXT_CANCELLED
         else:
             end, text = updater.failed, TEXT_LOST
-        self._results.pop(key, None)
-        await end(self._say(updater, text))
+        await self._finish(key, run, end, updater, text)
 
     async def cancel(self, context: RequestContext, event_queue) -> None:
-        """Requester cancel: open approval records of the task become cancelled, then the task."""
+        """Requester cancel (spec flow 6). Waits for a running turn or release of the task, so
+        every open record ends cancelled and released rows are published before the end."""
         requester = _requester_of(context.call_context)
-        for record in self._records(requester, context.task_id):
-            if record["state"] in approvals.OPEN_STATES:
-                await asyncio.to_thread(
-                    approvals.transition, self._data_dir, record["approval_id"], "cancelled",
-                    reason="requester_cancelled",
-                )
-        self._results.pop((requester, context.task_id), None)
-        updater = TaskUpdater(event_queue, context.task_id, context.context_id)
-        await updater.cancel(self._say(updater, TEXT_CANCELLED))
+        key = (requester, context.task_id)
+        run = self._runs.setdefault(key, _TaskRun())
+        run.cancelling = True
+        async with run.lock:
+            if run.finished:
+                return
+            await self._cancel_now(key, run, TaskUpdater(event_queue, context.task_id, context.context_id))
 
 
 # --- card and app ---------------------------------------------------------------------------

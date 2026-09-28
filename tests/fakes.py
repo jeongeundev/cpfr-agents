@@ -5,13 +5,15 @@ to the model records the request it received (`requests`) so tests can assert ex
 reached the model, then answers with the next script step. A step is:
 - a str: a text reply;
 - a `types.Part` (see `call`) or a list of Parts: e.g. one or more function calls;
-- a callable taking the LlmRequest and returning one of the above (reactive steps).
+- a callable taking the LlmRequest and returning one of the above (reactive steps); an async
+  callable is awaited, so a step can wait on an event to hold the model mid-turn.
 When the script is empty, `respond(llm_request)` is used if set, else a fixed text.
 
 Typical tool round trip: script [call("own_chain_weekly", upcs=[1001]), "done"] makes the
 model call the tool once, then answer "done" after seeing the tool result.
 """
 
+import inspect
 from collections.abc import Callable
 from typing import Any
 
@@ -70,6 +72,8 @@ class ScriptedLlm(BaseLlm):
             step = DEFAULT_TEXT
         if callable(step):
             step = step(llm_request)
+        if inspect.isawaitable(step):
+            step = await step
         if isinstance(step, str):
             step = [types.Part(text=step)]
         elif isinstance(step, types.Part):

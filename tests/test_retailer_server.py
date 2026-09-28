@@ -9,6 +9,7 @@ producer alive on that loop.
 
 import asyncio
 import json
+import threading
 import uuid
 
 import httpx
@@ -588,6 +589,7 @@ def test_cancel_marks_records_cancelled_and_later_approval_changes_nothing(app, 
 
     first, canceled, after = asyncio.run(_with_result(body))
     assert _state(canceled) == "TASK_STATE_CANCELED"
+    assert _table(canceled)["as_of"] == AS_OF
     assert "error" in after
     [record] = approvals.for_task(retailer_data_dir, first["id"])
     assert record["state"] == "cancelled"
@@ -748,3 +750,153 @@ def test_release_error_fails_the_task(app, model, retailer_data_dir, monkeypatch
     assert approvals.get(retailer_data_dir, approval_id)["state"] == "abandoned"
     assert (_audit(retailer_data_dir)[-1]["decision"], _audit(retailer_data_dir)[-1]["reason"]) == (
         "abandoned", "release_failed")
+
+
+# --- cancel and owner decisions racing a running turn or release ----------------------------
+
+
+async def _wait_until(predicate, timeout=5.0):
+    for _ in range(int(timeout / 0.01)):
+        if await predicate() if asyncio.iscoroutinefunction(predicate) else predicate():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition not reached")
+
+
+@pytest.mark.parametrize("with_tool", [True, False])
+def test_cancel_during_first_turn_cancels_records_created_after_it(app, model, retailer_data_dir, with_tool):
+    """The store-level call (and its pending record) happens after the cancel arrived."""
+    gate = {}
+
+    async def held(request):
+        await gate["event"].wait()
+        return _store_level() if with_tool else "no tool"
+
+    model.script = [held, "late answer"]
+
+    async def body():
+        gate["event"] = asyncio.Event()
+        async with Client(app) as c:
+            sending = asyncio.create_task(c.send("store level"))
+
+            async def listed():
+                out = await c.rpc("ListTasks", {})
+                return out["result"].get("tasks")
+
+            await _wait_until(listed)
+            tid = (await c.rpc("ListTasks", {}))["result"]["tasks"][0]["id"]
+            cancelling = asyncio.create_task(c.rpc("CancelTask", {"id": tid}))
+            await asyncio.sleep(0.05)
+            gate["event"].set()
+            canceled, sent = await cancelling, await sending
+            got = await c.rpc("GetTask", {"id": tid})
+            return tid, canceled, sent, got["result"]
+
+    tid, canceled, sent, got = asyncio.run(_with_result(body))
+    assert _state(canceled["result"]) == "TASK_STATE_CANCELED"
+    assert _state(got) == "TASK_STATE_CANCELED"
+    table = _table(got)
+    assert table["as_of"] == AS_OF
+    records = approvals.for_task(retailer_data_dir, tid)
+    if with_tool:
+        [record] = records
+        assert record["state"] == "cancelled"
+        assert [i["approval_id"] for i in table["results"]] == [record["approval_id"]]
+        assert ("cancelled", "requester_cancelled") in [(l["decision"], l["reason"]) for l in _audit(retailer_data_dir)]
+    else:
+        assert records == [] and table["results"] == []
+
+
+def test_cancel_during_release_never_withholds_released_rows(app, model, retailer_data_dir, monkeypatch):
+    model.script = [_store_level(), "waiting"]
+    real = server.tools.release_approved
+    entered, proceed = threading.Event(), threading.Event()
+
+    def slow_release(*args):
+        out = real(*args)  # the released transition and the allow line are done here
+        entered.set()
+        proceed.wait(5)
+        return out
+
+    async def body():
+        async with Client(app) as c:
+            first = await c.task("store level")
+            [item] = _table(first)["results"]
+            approvals.transition(retailer_data_dir, item["approval_id"], "approved")
+            monkeypatch.setattr(server.tools, "release_approved", slow_release)
+            resuming = asyncio.create_task(c.send("news?", task_id=first["id"]))
+            await _wait_until(entered.is_set)
+            cancelling = asyncio.create_task(c.rpc("CancelTask", {"id": first["id"]}))
+            await asyncio.sleep(0.05)
+            proceed.set()
+            resumed, canceled = await resuming, await cancelling
+            got = await c.rpc("GetTask", {"id": first["id"]})
+            return item["approval_id"], resumed, canceled, got["result"]
+
+    approval_id, resumed, canceled, got = asyncio.run(_with_result(body))
+    [allow] = [l for l in _audit(retailer_data_dir) if l["decision"] == "allow"]
+    assert approvals.get(retailer_data_dir, approval_id)["state"] == "released"
+    assert _state(got) in DONE
+    [item] = _table(got)["results"]
+    assert (item["decision"], item["reason"]) == ("allow", "owner_approved")
+    assert len(item["rows"]) == allow["rows"] > 0
+    # The resuming requester itself received the released rows.
+    assert "result" in resumed, resumed
+    [delivered] = _table(resumed["result"]["task"])["results"]
+    assert delivered["rows"] == item["rows"]
+
+
+def test_owner_rejects_before_the_first_turn_ends(app, model, retailer_data_dir):
+    def reject_now(request):
+        [record] = approvals.all_records(retailer_data_dir)
+        approvals.transition(retailer_data_dir, record["approval_id"], "rejected")
+        return "waiting for approval"
+
+    model.script = [_store_level(), reject_now]
+
+    async def body():
+        async with Client(app) as c:
+            return await c.task("store level")
+
+    task = asyncio.run(_with_result(body))
+    assert _state(task) == "TASK_STATE_REJECTED"
+    [item] = _table(task)["results"]
+    assert (item["decision"], item["reason"], item["rows"]) == ("deny", "owner_rejected", [])
+
+
+def test_owner_rejects_one_of_two_before_the_turn_ends(app, model, retailer_data_dir):
+    def reject_first(request):
+        first = approvals.all_records(retailer_data_dir)[0]
+        approvals.transition(retailer_data_dir, first["approval_id"], "rejected")
+        return "waiting"
+
+    model.script = [[_store_level(upcs=[1001]), _store_level(upcs=[1002])], reject_first]
+
+    async def body():
+        async with Client(app) as c:
+            return await c.task("both")
+
+    task = asyncio.run(_with_result(body))
+    assert _state(task) == "TASK_STATE_INPUT_REQUIRED"
+    assert [(i["decision"], i["reason"]) for i in _table(task)["results"]] == [
+        ("deny", "owner_rejected"), ("needs_approval", "store_level_requires_approval")]
+
+
+def test_owner_approves_before_the_first_turn_ends(app, model, retailer_data_dir):
+    def approve_now(request):
+        [record] = approvals.all_records(retailer_data_dir)
+        approvals.transition(retailer_data_dir, record["approval_id"], "approved")
+        return "waiting for approval"
+
+    model.script = [_store_level(), approve_now]
+
+    async def body():
+        async with Client(app) as c:
+            first = await c.task("store level")
+            assert _state(first) == "TASK_STATE_INPUT_REQUIRED"
+            assert _table(first)["results"][0]["decision"] == "needs_approval"
+            return await c.task("news?", task_id=first["id"])
+
+    task = asyncio.run(_with_result(body))
+    assert _state(task) == "TASK_STATE_COMPLETED"
+    assert _table(task)["results"][0]["decision"] == "allow"
