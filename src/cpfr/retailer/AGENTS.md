@@ -23,10 +23,10 @@
 - `policy.compute` 는 `allow` 가 아닌 요청에 대해 `ValueError` 를 낸다(이중 안전장치).
 - 요청 도구 반환은 항상 `decision, reason, rows, suppressed_cells, suppressed_weeks` 다섯 키다. `allow` 가 아니면 `rows == []`.
 - ①② 결과의 모든 칸은 판매 매장 5곳 이상이다. ② 짝 가림 뒤 ① − 공개된 ② 칸은 판매 매장 0곳 또는 5곳 이상이다.
-- ④ 결과의 모든 주에서 어떤 경쟁 제조사도 판매량·매출 비중 0.6 을 넘지 않는다.
+- ④ 결과의 모든 주에서 어떤 경쟁 제조사도 판매량·매출 비중 0.6 을 넘지 않는다. 또 그 주의 요청자 UPC 는 모두 체인 판매 매장 5곳 이상이라, ④ 자사 합계(점유율 × 카테고리 합계)가 공개된 ① 합계와 같다.
 - 결과에 `visits`, `hhs`, `manufacturer` 가 없고, `store_num` 은 어떤 결과에도 없다.
 - `audit.record` 가 실패하면 도구도 예외로 끝난다.
-- 규칙의 내용은 `docs/business-rules.md` "유통사 반출 정책"이 기준이다. 상수는 `policy.K_MIN_STORES = 5`, `policy.DOMINANCE_THRESHOLD = 0.6`.
+- 상수는 `policy.K_MIN_STORES = 5`(판매 행이 있는 서로 다른 매장 수, `units = 0` 행 포함), `policy.DOMINANCE_THRESHOLD = 0.6`(초과일 때 가림, 정확히 0.6 은 통과)이다. 짝 가림은 가린 칸이 2개 이상이고 가린 칸 판매 매장 합이 5 이상이 될 때까지, 판매 매장이 적은 칸부터(동률은 등급 이름순) 더 가린다.
 
 ## 구현 방식
 
