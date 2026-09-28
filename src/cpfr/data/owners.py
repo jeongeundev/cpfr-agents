@@ -2,7 +2,7 @@
 
 Retailer: full store-level POS for every brand it sells.
 Manufacturer: its own products, its promotion plan at account level, and
-shipments into the retailer. Derivation rules are documented in docs/DATA.md.
+shipments into the retailer. Derivation rules are documented in docs/business-rules.md.
 """
 
 from pathlib import Path

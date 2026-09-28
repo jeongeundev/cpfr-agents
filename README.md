@@ -15,7 +15,7 @@ uv run python -m cpfr.data.build
 uv run pytest
 ```
 
-데이터 구성과 파생 규칙은 [docs/DATA.md](docs/DATA.md).
+데이터 구성과 파생 규칙은 [docs/business-rules.md](docs/business-rules.md), 실행 절차는 [docs/operations.md](docs/operations.md).
 
 ## 데이터 출처
 

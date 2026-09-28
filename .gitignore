@@ -5,3 +5,5 @@ __pycache__/
 .DS_Store
 # dunnhumby source file is not redistributable — fetch it with `uv run python -m cpfr.data.fetch`
 /data/
+
+.dryforge/
