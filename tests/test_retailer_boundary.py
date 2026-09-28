@@ -1,0 +1,147 @@
+"""Static boundary check: retailer agent code never imports evaluator/builder modules or
+references another owner's (or raw) data paths.
+
+Every .py under src/cpfr/retailer/ and agents/ is parsed with ast, so new modules are
+checked automatically.
+"""
+
+import ast
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCAN_DIRS = [
+    (ROOT / "src" / "cpfr" / "retailer", "cpfr.retailer"),
+    (ROOT / "agents", "agents"),
+]
+FORBIDDEN_MODULES = {f"cpfr.data.{m}" for m in ("inject", "backtest", "owners", "build", "fetch")}
+FORBIDDEN_PATH_PARTS = {"raw", "manufacturer"}
+FORBIDDEN_PATH_STRINGS = ("data/raw", "data/manufacturer")
+KNOWN_MODULES = {"store", "policy", "audit", "tools", "agent"}
+
+
+def _is_forbidden(module: str) -> bool:
+    return any(module == f or module.startswith(f + ".") for f in FORBIDDEN_MODULES)
+
+
+def _resolve_relative(package: str, level: int, module: str | None) -> str:
+    base = package.split(".")
+    if level > 1:
+        base = base[: len(base) - (level - 1)]
+    return ".".join(base + ([module] if module else []))
+
+
+def _const_str(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def check_source(source: str, package: str) -> list[str]:
+    """Return a list of boundary violations found in `source` (a module inside `package`)."""
+    violations = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if _is_forbidden(alias.name):
+                    violations.append(f"line {node.lineno}: import {alias.name}")
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                module = _resolve_relative(package, node.level, node.module)
+            else:
+                module = node.module or ""
+            if _is_forbidden(module):
+                violations.append(f"line {node.lineno}: from {module} import ...")
+            for alias in node.names:
+                full = f"{module}.{alias.name}"
+                if _is_forbidden(full) or (module == "cpfr.data" and alias.name == "*"):
+                    violations.append(f"line {node.lineno}: from {module} import {alias.name}")
+        elif isinstance(node, ast.Call):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+            args = [_const_str(a) for a in node.args]
+            if name in ("import_module", "__import__") and args and args[0] and _is_forbidden(args[0]):
+                violations.append(f"line {node.lineno}: {name}({args[0]!r})")
+            if name in ("join", "joinpath") and FORBIDDEN_PATH_PARTS & set(args):
+                violations.append(f"line {node.lineno}: {name}(...) with a forbidden path part")
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            for side in (node.left, node.right):
+                if _const_str(side) in FORBIDDEN_PATH_PARTS:
+                    violations.append(f"line {node.lineno}: path part {_const_str(side)!r}")
+        text = _const_str(node)
+        if text is not None and any(p in text for p in FORBIDDEN_PATH_STRINGS):
+            violations.append(f"line {node.lineno}: path string {text!r}")
+    return violations
+
+
+def _package_for(path: Path, scan_dir: Path, scan_package: str) -> str:
+    rel = path.relative_to(scan_dir).with_suffix("")
+    parts = scan_package.split(".") + list(rel.parts)
+    # A module's package drops its own name; a package's __init__ is its own package.
+    return ".".join(parts[:-1])
+
+
+def _scanned_files() -> list[tuple[Path, str]]:
+    files = []
+    for scan_dir, scan_package in SCAN_DIRS:
+        for path in sorted(scan_dir.rglob("*.py")):
+            files.append((path, _package_for(path, scan_dir, scan_package)))
+    return files
+
+
+def test_walk_finds_known_modules():
+    files = _scanned_files()
+    retailer_stems = {p.stem for p, _ in files if (ROOT / "src" / "cpfr" / "retailer") in p.parents}
+    assert KNOWN_MODULES <= retailer_stems
+    assert ROOT / "agents" / "retailer" / "agent.py" in {p for p, _ in files}
+
+
+@pytest.mark.parametrize("path,package", _scanned_files(), ids=lambda v: str(v))
+def test_module_respects_boundary(path, package):
+    assert check_source(path.read_text(encoding="utf-8"), package) == []
+
+
+FORBIDDEN_SNIPPETS = [
+    "import cpfr.data.inject",
+    "import cpfr.data.backtest as bt",
+    "import cpfr.data.owners.sub",
+    "from cpfr.data import build",
+    "from cpfr.data import fetch as f",
+    "from cpfr.data.inject import truth",
+    "from cpfr.data import *",
+    "from ..data import owners",
+    "from ..data.backtest import mask",
+    "import importlib\nimportlib.import_module('cpfr.data.inject')",
+    "from importlib import import_module\nimport_module('cpfr.data.fetch')",
+    "__import__('cpfr.data.build')",
+    "p = 'data/raw/transactions.csv'",
+    "p = '/abs/data/manufacturer/manufacturer.duckdb'",
+    "from pathlib import Path\np = Path('data') / 'raw'",
+    "from pathlib import Path\np = Path(d) / 'manufacturer' / 'x.duckdb'",
+    "import os\np = os.path.join(d, 'raw')",
+]
+
+
+@pytest.mark.parametrize("snippet", FORBIDDEN_SNIPPETS)
+def test_checker_flags_forbidden_pattern(tmp_path, snippet):
+    module = tmp_path / "bad.py"
+    module.write_text(snippet + "\n", encoding="utf-8")
+    assert check_source(module.read_text(encoding="utf-8"), "cpfr.retailer") != []
+
+
+def test_checker_passes_clean_module(tmp_path):
+    module = tmp_path / "clean.py"
+    module.write_text(
+        "from pathlib import Path\n"
+        "import pandas as pd\n"
+        "from cpfr.retailer.store import RetailerStore\n"
+        "from . import policy\n"
+        "def f(df: pd.DataFrame, products, requester, data_dir):\n"
+        "    own = df[df['manufacturer'] == requester]\n"
+        "    mine = products[products.manufacturer == requester]\n"
+        "    cols = ['upc', 'manufacturer']\n"
+        "    return own, mine, cols, Path(data_dir) / 'retailer' / 'retailer.duckdb'\n",
+        encoding="utf-8",
+    )
+    assert check_source(module.read_text(encoding="utf-8"), "cpfr.retailer") == []
