@@ -4,21 +4,59 @@ Every request tool runs: policy decision -> (allow only) POS query and suppressi
 audit record -> return. Denied or approval-pending requests never query POS. The audit
 line is written before anything is returned; if it cannot be written the tool raises.
 The requester is fixed here, so no tool argument can change who is asking.
+
+Tools are built once per requester, but approval records and per-turn results belong to
+one A2A task. The server enters `task_context(task_id)` around each task's run; tools read
+it at call time from a ContextVar. ADK 2.10 runs sync tools either inline or in a worker
+thread under `contextvars.copy_context()`, so the value reaches the tool, and the collected
+list is the same object the server holds. Without a context (direct `adk run`), a
+store-level request only returns needs_approval and creates no record.
+
+`release_approved` releases one owner-approved store-level request (see its docstring).
 """
 
+import contextlib
+import contextvars
 import datetime as dt
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from cpfr.retailer import audit, policy
+from cpfr.retailer import approvals, audit, policy
 from cpfr.retailer.store import RetailerStore
 
 PRODUCT_COLUMNS = ["upc", "description", "category", "sub_category", "product_size"]
+
+
+@dataclass(frozen=True)
+class _TaskContext:
+    task_id: str
+    results: list[dict]
+
+
+_TASK: contextvars.ContextVar[_TaskContext | None] = contextvars.ContextVar("cpfr_retailer_task", default=None)
+
+
+@contextlib.contextmanager
+def task_context(task_id: str) -> Iterator[list[dict]]:
+    """Bind tool calls in this context to one A2A task; yields the list collecting results.
+
+    Inside it, a store-level request that needs approval creates a pending approval record
+    carrying `task_id`, and each request tool appends
+    {request, params, decision, reason, rows, suppressed_cells, suppressed_weeks, approval_id}
+    to the yielded list after its audit line is written. list_own_products is not collected.
+    """
+    ctx = _TaskContext(task_id, [])
+    token = _TASK.set(ctx)
+    try:
+        yield ctx.results
+    finally:
+        _TASK.reset(token)
 
 
 def _plain(value):
@@ -50,6 +88,11 @@ def _jsonable(params: dict) -> dict:
     return out
 
 
+def _item_params(params: dict) -> dict:
+    """Params in the result-table shape: every audit param key, absent ones as None."""
+    return {k: params.get(k) for k in audit.PARAM_KEYS}
+
+
 def build_tools(requester: str, data_dir: Path | str, as_of: dt.date | str | None = None) -> list[Callable]:
     """The five tools for an agent answering `requester`, seeing weeks up to `as_of` (inclusive)."""
     retailer = RetailerStore(data_dir, as_of)
@@ -57,30 +100,42 @@ def build_tools(requester: str, data_dir: Path | str, as_of: dt.date | str | Non
     as_of_text = as_of_date.isoformat() if as_of_date else None
 
     def _request(kind: str, params: dict) -> dict:
+        task = _TASK.get()
         products = retailer.products()
         decision, reason = policy.decide(requester, kind, params, products)
-        rows, cells, weeks = [], None, None
+        rows, cells, weeks, approval_id = [], None, None, None
         if decision == "allow":
             rows, cells, weeks = _allowed(kind, params, products)
+        received = _jsonable(params)
+        if decision == "needs_approval" and task is not None:
+            # The pending record exists before the audit line that names it.
+            approval_id = approvals.create(
+                data_dir, requester=requester, params=received, as_of=as_of_text, task_id=task.task_id
+            )
         audit.record(
             data_dir,
             requester=requester,
             as_of=as_of_text,
             request=kind,
-            params=_jsonable(params),
+            params=received,
             decision=decision,
             reason=reason,
             rows=len(rows),
             suppressed_cells=cells,
             suppressed_weeks=weeks,
+            approval_id=approval_id,
         )
-        return {
+        result = {
             "decision": decision,
             "reason": reason,
             "rows": rows,
             "suppressed_cells": cells,
             "suppressed_weeks": weeks,
+            "approval_id": approval_id,
         }
+        if task is not None:
+            task.results.append({"request": kind, "params": _item_params(received), **result})
+        return result
 
     def _allowed(kind: str, params: dict, products: pd.DataFrame) -> tuple[list[dict], int | None, int | None]:
         # decide() has validated the dates, so they parse here.
@@ -123,7 +178,8 @@ def build_tools(requester: str, data_dir: Path | str, as_of: dt.date | str | Non
         Returns:
             dict with decision (allow/deny/needs_approval), reason, rows (upc,
             week_end_date, units, spend, avg_price, avg_base_price, feature_share,
-            display_share, tpr_share), suppressed_cells and suppressed_weeks.
+            display_share, tpr_share), suppressed_cells, suppressed_weeks and
+            approval_id.
         """
         return _request(policy.OWN_CHAIN, {"upcs": upcs, "start": start, "end": end})
 
@@ -151,8 +207,9 @@ def build_tools(requester: str, data_dir: Path | str, as_of: dt.date | str | Non
             end: Last week_end_date to include, YYYY-MM-DD. Omit for the latest week.
 
         Returns:
-            dict with decision, reason, rows, suppressed_cells and suppressed_weeks.
-            Store-level data needs approval, so rows are empty for now.
+            dict with decision, reason, rows, suppressed_cells, suppressed_weeks and
+            approval_id. Store-level data needs the retailer's approval, so rows are
+            empty now; approval_id identifies the pending request when one was filed.
         """
         return _request(policy.OWN_STORE, {"upcs": upcs, "start": start, "end": end})
 
@@ -172,3 +229,69 @@ def build_tools(requester: str, data_dir: Path | str, as_of: dt.date | str | Non
         return _request(policy.CATEGORY, {"category": category, "start": start, "end": end})
 
     return [list_own_products, own_chain_weekly, own_segment_weekly, own_store_weekly, category_weekly]
+
+
+def release_approved(requester: str, data_dir: Path | str, approval_id: str) -> dict | None:
+    """Release the rows of one owner-approved store-level request, at most once.
+
+    Order (spec flow 4):
+      1. Load the record. Unknown id or another requester's record -> KeyError. A record
+         that is not `approved` -> None (nothing released, nothing written).
+      2. Recheck the policy with the record's params. If it is no longer needs_approval,
+         approved -> rejected (policy_recheck_failed) and return a deny result.
+      3. Read POS through RetailerStore bounded by the record's as-of week and compute
+         policy.store_rows. Any error in reading or computing: approved -> abandoned
+         (release_failed), then re-raise.
+      4. approved -> released. If that transition loses (e.g. a concurrent cancel won),
+         return None: no rows and no allow line.
+      5. Write the allow/owner_approved audit line. If it fails the exception propagates,
+         no rows are returned and the record stays released ("once" means at most once).
+      6. Return the result item (request, params, decision allow, reason owner_approved,
+         rows, suppressed_cells/weeks None, approval_id).
+    A lost race in step 2 (rejected transition not applied) also returns None.
+    """
+    record = approvals.get(data_dir, approval_id)
+    if record is None or record["requester"] != requester:
+        raise KeyError(approval_id)
+    if record["state"] != "approved":
+        return None
+    params = record["params"]
+    item = {"request": policy.OWN_STORE, "params": _item_params(params), "suppressed_cells": None,
+            "suppressed_weeks": None, "approval_id": approval_id}
+    retailer = RetailerStore(data_dir, record["as_of"])
+    try:
+        products = retailer.products()
+        verdict = policy.decide(requester, policy.OWN_STORE, params, products)
+        if verdict == ("needs_approval", "store_level_requires_approval"):
+            own = policy.own_products(products, requester)
+            end = policy.parse_date(params.get("end"))
+            if retailer.as_of and (end is None or end > retailer.as_of):
+                end = retailer.as_of
+            start = policy.parse_date(params.get("start"))
+            pos = retailer.pos(upcs=list(own.upc), start=start, end=end)
+            rows = _records(policy.store_rows(requester, params, products, pos))
+    except Exception:
+        approvals.transition(data_dir, approval_id, "abandoned", reason="release_failed")
+        raise
+    if verdict != ("needs_approval", "store_level_requires_approval"):
+        changed, _ = approvals.transition(data_dir, approval_id, "rejected", reason="policy_recheck_failed")
+        if not changed:
+            return None
+        return {**item, "decision": "deny", "reason": "policy_recheck_failed", "rows": []}
+    changed, _ = approvals.transition(data_dir, approval_id, "released")
+    if not changed:
+        return None
+    audit.record(
+        data_dir,
+        requester=requester,
+        as_of=record["as_of"],
+        request=policy.OWN_STORE,
+        params=params,
+        decision="allow",
+        reason="owner_approved",
+        rows=len(rows),
+        suppressed_cells=None,
+        suppressed_weeks=None,
+        approval_id=approval_id,
+    )
+    return {**item, "decision": "allow", "reason": "owner_approved", "rows": rows}
