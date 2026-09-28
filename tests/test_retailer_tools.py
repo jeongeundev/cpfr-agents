@@ -10,7 +10,7 @@ from conftest import RETAILER_WEEKS
 
 AUDIT_FIELDS = {
     "ts", "requester", "as_of", "request", "params", "decision", "reason",
-    "rows", "suppressed_cells", "suppressed_weeks",
+    "rows", "suppressed_cells", "suppressed_weeks", "approval_id",
 }
 RESULT_KEYS = {"decision", "reason", "rows", "suppressed_cells", "suppressed_weeks"}
 REQUEST_TOOLS = ("own_chain_weekly", "own_segment_weekly", "own_store_weekly", "category_weekly")
