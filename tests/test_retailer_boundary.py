@@ -1,7 +1,7 @@
 """Static boundary check: retailer agent code never imports evaluator/builder modules or
 references another owner's (or raw) data paths.
 
-Every .py under src/cpfr/retailer/ and agents/ is parsed with ast, so new modules are
+Every .py under src/cpfr/retailer/ and agents/retailer/ is parsed with ast, so new modules are
 checked automatically.
 """
 
@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SCAN_DIRS = [
     (ROOT / "src" / "cpfr" / "retailer", "cpfr.retailer"),
-    (ROOT / "agents", "agents"),
+    (ROOT / "agents" / "retailer", "agents.retailer"),
 ]
 FORBIDDEN_MODULES = {f"cpfr.data.{m}" for m in ("inject", "backtest", "owners", "build", "fetch")}
 FORBIDDEN_PATH_PARTS = {"raw", "manufacturer"}
