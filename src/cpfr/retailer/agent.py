@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 
 from google.adk.agents import LlmAgent
+from google.adk.models.base_llm import BaseLlm
 
 from cpfr.retailer.tools import build_tools
 
@@ -35,9 +36,13 @@ def build_agent(
     requester: str,
     data_dir: Path | str = "data",
     as_of: dt.date | str | None = None,
-    model: str = DEFAULT_MODEL,
+    model: str | BaseLlm = DEFAULT_MODEL,
 ) -> LlmAgent:
-    """An agent serving `requester`, reading `data_dir`/retailer only, seeing weeks up to `as_of`."""
+    """An agent serving `requester`, reading `data_dir`/retailer only, seeing weeks up to `as_of`.
+
+    `model` is a model name or a BaseLlm instance (e.g. a scripted model in tests). The A2A
+    server reuses this agent as is; per-task approval wiring comes from `tools.task_context`.
+    """
     return LlmAgent(
         name="retailer_agent",
         model=model,

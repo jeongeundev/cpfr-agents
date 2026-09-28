@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from cpfr.retailer import audit, store
+from cpfr.retailer import approvals, audit, store, tools as retailer_tools
 from cpfr.retailer.tools import build_tools
 
 from conftest import RETAILER_WEEKS
@@ -12,7 +12,7 @@ AUDIT_FIELDS = {
     "ts", "requester", "as_of", "request", "params", "decision", "reason",
     "rows", "suppressed_cells", "suppressed_weeks", "approval_id",
 }
-RESULT_KEYS = {"decision", "reason", "rows", "suppressed_cells", "suppressed_weeks"}
+RESULT_KEYS = {"decision", "reason", "rows", "suppressed_cells", "suppressed_weeks", "approval_id"}
 REQUEST_TOOLS = ("own_chain_weekly", "own_segment_weekly", "own_store_weekly", "category_weekly")
 WEEK = [d.strftime("%Y-%m-%d") for d in RETAILER_WEEKS]
 
@@ -148,7 +148,7 @@ def test_category_weekly_hides_dominated_weeks(retailer_data_dir):
 )
 def test_deny_returns_no_rows_and_never_reads_pos(retailer_data_dir, no_pos, tool, kwargs, reason):
     out = _tools(retailer_data_dir)[tool](**kwargs)
-    assert out == {"decision": "deny", "reason": reason, "rows": [], "suppressed_cells": None, "suppressed_weeks": None}
+    assert out == {"decision": "deny", "reason": reason, "rows": [], "suppressed_cells": None, "suppressed_weeks": None, "approval_id": None}
     [line] = _audit_lines(retailer_data_dir)
     assert set(line) == AUDIT_FIELDS
     assert (line["request"], line["decision"], line["reason"], line["rows"]) == (tool, "deny", reason, 0)
@@ -165,9 +165,12 @@ def test_store_level_needs_approval_without_rows(retailer_data_dir, no_pos):
         "rows": [],
         "suppressed_cells": None,
         "suppressed_weeks": None,
+        "approval_id": None,
     }
     [line] = _audit_lines(retailer_data_dir)
-    assert (line["decision"], line["rows"]) == ("needs_approval", 0)
+    assert (line["decision"], line["rows"], line["approval_id"]) == ("needs_approval", 0, None)
+    # Without a task context no approval record is created.
+    assert not approvals.approvals_path(retailer_data_dir).exists()
 
 
 def test_unknown_requester_denied(retailer_data_dir, no_pos):
@@ -223,9 +226,9 @@ def test_as_of_clips_period_and_is_audited(retailer_data_dir):
 
 def test_period_after_as_of_is_empty_allow(retailer_data_dir):
     out = _tools(retailer_data_dir, as_of=WEEK[2])["own_segment_weekly"](start=WEEK[4])
-    assert out == {"decision": "allow", "reason": "ok", "rows": [], "suppressed_cells": 0, "suppressed_weeks": None}
+    assert out == {"decision": "allow", "reason": "ok", "rows": [], "suppressed_cells": 0, "suppressed_weeks": None, "approval_id": None}
     out = _tools(retailer_data_dir, as_of=WEEK[2])["category_weekly"](start=WEEK[4])
-    assert out == {"decision": "allow", "reason": "ok", "rows": [], "suppressed_cells": None, "suppressed_weeks": 0}
+    assert out == {"decision": "allow", "reason": "ok", "rows": [], "suppressed_cells": None, "suppressed_weeks": 0, "approval_id": None}
 
 
 def test_sales_after_as_of_do_not_change_results(
@@ -291,3 +294,135 @@ def test_competitor_upc_in_allowed_kinds_is_denied(retailer_data_dir, no_pos):
         for upcs in ([2001], [3001, 4001], [1001, 1002, 2001], [5001]):
             out = tools[name](upcs=upcs)
             assert (out["decision"], out["reason"], out["rows"]) == ("deny", "not_own_product", [])
+
+
+# --- task context: approval records and per-task result collection ---------
+
+
+def test_store_level_with_task_context_creates_pending_record(retailer_data_dir, no_pos):
+    tools = _tools(retailer_data_dir, as_of=WEEK[3])
+    with retailer_tools.task_context("task-1") as results:
+        out = tools["own_store_weekly"](upcs=[1001], start=WEEK[1])
+    assert set(out) == RESULT_KEYS
+    assert (out["decision"], out["reason"], out["rows"]) == ("needs_approval", "store_level_requires_approval", [])
+    approval_id = out["approval_id"]
+    assert isinstance(approval_id, str) and approval_id
+    record = approvals.get(retailer_data_dir, approval_id)
+    assert record["state"] == "pending" and record["requester"] == "KELLOGG"
+    assert record["task_id"] == "task-1" and record["as_of"] == WEEK[3]
+    assert record["params"] == {"upcs": [1001], "start": WEEK[1], "end": None}
+    [line] = _audit_lines(retailer_data_dir)
+    assert set(line) == AUDIT_FIELDS
+    assert (line["decision"], line["approval_id"]) == ("needs_approval", approval_id)
+    assert results == [{
+        "request": "own_store_weekly",
+        "params": {"upcs": [1001], "category": None, "start": WEEK[1], "end": None},
+        **out,
+    }]
+
+
+def test_record_is_created_before_audit_line(retailer_data_dir, no_pos, monkeypatch):
+    seen = []
+    real = audit.record
+
+    def spy(data_dir, **kwargs):
+        seen.append(approvals.all_records(data_dir))
+        return real(data_dir, **kwargs)
+
+    monkeypatch.setattr(audit, "record", spy)
+    with retailer_tools.task_context("t"):
+        out = _tools(retailer_data_dir)["own_store_weekly"]()
+    assert [r["approval_id"] for r in seen[0]] == [out["approval_id"]]
+
+
+@pytest.mark.parametrize("upcs", [[2001], [1001, 2001], ["abc"]])
+def test_denied_store_level_with_context_creates_no_record(retailer_data_dir, no_pos, upcs):
+    with retailer_tools.task_context("t") as results:
+        out = _tools(retailer_data_dir)["own_store_weekly"](upcs=upcs)
+    assert out["decision"] == "deny" and out["approval_id"] is None
+    assert not approvals.approvals_path(retailer_data_dir).exists()
+    assert _audit_lines(retailer_data_dir)[0]["approval_id"] is None
+    assert [r["decision"] for r in results] == ["deny"]
+
+
+def test_context_collects_request_results_but_not_product_list(retailer_data_dir):
+    tools = _tools(retailer_data_dir)
+    with retailer_tools.task_context("t") as results:
+        tools["list_own_products"]()
+        chain = tools["own_chain_weekly"](upcs=[1001])
+        cat = tools["category_weekly"](category="COLD CEREAL")
+    assert [r["request"] for r in results] == ["own_chain_weekly", "category_weekly"]
+    assert results[0]["params"] == {"upcs": [1001], "category": None, "start": None, "end": None}
+    assert results[1]["params"] == {"upcs": None, "category": "COLD CEREAL", "start": None, "end": None}
+    assert {k: v for k, v in results[0].items() if k not in ("request", "params")} == chain
+    assert {k: v for k, v in results[1].items() if k not in ("request", "params")} == cat
+    json.dumps(results, allow_nan=False)
+    # Leaving the context restores direct mode.
+    assert tools["own_store_weekly"]()["approval_id"] is None
+    assert len(results) == 2
+
+
+def test_audit_failure_collects_nothing(retailer_data_dir):
+    audit.audit_path(retailer_data_dir).mkdir()
+    with retailer_tools.task_context("t") as results:
+        with pytest.raises(OSError):
+            _tools(retailer_data_dir)["own_chain_weekly"]()
+    assert results == []
+
+
+def test_concurrent_thread_contexts_do_not_mix(retailer_data_dir):
+    import threading
+
+    tools = _tools(retailer_data_dir)
+    barrier = threading.Barrier(4)
+    collected, errors = {}, []
+
+    def work(task_id, upcs):
+        try:
+            with retailer_tools.task_context(task_id) as results:
+                for _ in range(3):
+                    barrier.wait()
+                    tools["own_store_weekly"](upcs=upcs)
+                collected[task_id] = results
+        except BaseException as e:  # surfaced below
+            errors.append(e)
+
+    threads = [threading.Thread(target=work, args=(f"task-{i}", [1001 + i % 2])) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    for i in range(4):
+        task_id = f"task-{i}"
+        results = collected[task_id]
+        assert len(results) == 3
+        assert {r["params"]["upcs"][0] for r in results} == {1001 + i % 2}
+        records = approvals.for_task(retailer_data_dir, task_id)
+        assert {r["approval_id"] for r in records} == {r["approval_id"] for r in results}
+        assert all(r["params"]["upcs"] == [1001 + i % 2] for r in records)
+    assert len(approvals.all_records(retailer_data_dir)) == 12
+
+
+def test_concurrent_asyncio_contexts_do_not_mix(retailer_data_dir):
+    import asyncio
+
+    tools = _tools(retailer_data_dir)
+
+    async def work(task_id, upcs):
+        with retailer_tools.task_context(task_id) as results:
+            for _ in range(3):
+                await asyncio.sleep(0)
+                # ADK runs sync tools in a copied context, possibly in a worker thread.
+                ctx = __import__("contextvars").copy_context()
+                await asyncio.get_running_loop().run_in_executor(None, lambda: ctx.run(tools["own_store_weekly"], upcs=upcs))
+            return results
+
+    async def main():
+        return await asyncio.gather(work("a", [1001]), work("b", [1002]))
+
+    a, b = asyncio.run(main())
+    assert [r["params"]["upcs"] for r in a] == [[1001]] * 3
+    assert [r["params"]["upcs"] for r in b] == [[1002]] * 3
+    assert {r["approval_id"] for r in a} == {r["approval_id"] for r in approvals.for_task(retailer_data_dir, "a")}
+    assert {r["approval_id"] for r in b} == {r["approval_id"] for r in approvals.for_task(retailer_data_dir, "b")}
