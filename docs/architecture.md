@@ -2,7 +2,7 @@
 
 ## 구성 요소와 연결
 
-두 조직(유통사, 제조사)이 각자 자기 데이터 저장소를 갖고, 원본을 서로 넘기지 않는다. 현재 구현된 것은 데이터 층(원본 수집 → 조직별 저장소 생성 → 평가용 데이터 생성)까지다. 에이전트, 조직 간 통신, 합의 예측은 아직 없다.
+두 조직(유통사, 제조사)이 각자 자기 데이터 저장소를 갖고, 원본을 서로 넘기지 않는다. 현재 구현된 것은 데이터 층(원본 수집 → 조직별 저장소 생성 → 평가용 데이터 생성)과 유통사 에이전트다. 제조사 에이전트, 조직 간 통신(A2A), 합의 예측은 아직 없다.
 
 ```
 dunnhumby zip (HTTPS)
@@ -26,6 +26,35 @@ data/raw/transactions  ──cpfr.data.backtest.split──▶ (학습 구간, �
 | `cpfr.data.build` | `owners` 를 호출해 두 조직의 저장소를 파일로 씀 | `owners` → `data/retailer/`, `data/manufacturer/` |
 | `cpfr.data.backtest` | 마지막 N주를 가려 학습·가림 구간으로 나눔 | POS DataFrame 입력 |
 | `cpfr.data.inject` | 실데이터에 알려진 효과(프로모션 lift, 결품)를 심고 정답을 따로 돌려줌 | POS DataFrame 입력 |
+| `cpfr.retailer.store` | 유통사 DB 읽기 전용 조회. 기준 주 이하 행만 SQL 에서 읽음 | `data/retailer/retailer.duckdb` → DataFrame |
+| `cpfr.retailer.policy` | 반출 정책. `decide`(POS 없이 판정)와 `compute`(가림 계산) | 순수 함수. DataFrame 입력 |
+| `cpfr.retailer.audit` | 판정 한 건을 JSON 한 줄로 추가 | → `data/retailer/audit.jsonl` |
+| `cpfr.retailer.tools` | 요청자·기준 주에 묶인 LLM 도구 5개. store·policy·audit 를 이어 붙임 | store, policy, audit 에 의존 |
+| `cpfr.retailer.agent` | Gemini 를 쓰는 ADK `LlmAgent`. 도구는 tools 의 5개뿐 | tools 에 의존 |
+| `agents/retailer/agent.py` | ADK 실행 도구(`adk run`/`adk web`)용 진입점. 환경 변수로 agent 를 만듦 | `cpfr.retailer.agent` 에 의존 |
+
+`cpfr.retailer` 는 `cpfr.data` 의 어떤 모듈도 import 하지 않는다. 유통사 DB 파일을 읽을 뿐이다.
+
+## 유통사 에이전트의 요청 처리 흐름
+
+```
+제조사 질문(자연어) ─▶ Gemini(ADK LlmAgent) ─▶ 도구 호출(upcs/category/start/end 만)
+                                                   │
+             ┌─────────────────────────────────────┘
+             ▼
+  policy.decide(요청자, 종류, 인자, products)          ← POS 를 읽지 않음
+     ├─ deny / needs_approval ──────────────────────────────┐
+     └─ allow ─▶ store.pos(기준 주 이하) ─▶ policy.compute  │
+                     (최소 판매 매장 수, 짝 가림, 지배 규칙)  │
+                                     │                      │
+                                     ▼                      ▼
+                         audit.record(판정, 행 수, 가림 수)  ← 실패하면 예외, 아무것도 안 나감
+                                     │
+                                     ▼
+              {decision, reason, rows, suppressed_cells, suppressed_weeks} ─▶ Gemini ─▶ 답변
+```
+
+Gemini 가 보는 것은 시스템 지시문(데이터 값 없음), 요청자 자사 상품 목록, 그리고 정책을 통과한 반환값뿐이다. 요청자·기준 주·데이터 경로는 에이전트를 만들 때 도구에 묶이고, Gemini 가 넘기는 인자로 바뀌지 않는다.
 
 ## 조직 경계
 
@@ -37,9 +66,9 @@ data/raw/transactions  ──cpfr.data.backtest.split──▶ (학습 구간, �
 
 경계를 넘는 것은 오직 상대 조직 에이전트가 반출 정책을 통과시켜 돌려준 결과뿐이다. 한 조직의 코드가 상대 조직 디렉터리의 파일을 직접 여는 연결은 존재하지 않는다. `data/raw/` 는 두 조직 모두의 원천이지만, 조직 코드(향후 에이전트)가 읽는 곳이 아니다. 이 디렉터리를 쓰고 읽는 것은 `fetch`·`build`, 평가 코드, 실데이터 테스트뿐이다.
 
-## 계획된 구성 (미구현)
+## 계획된 구성
 
-전체 범위는 다음 흐름을 목표로 한다. 프레임워크, LLM, 저장소 이전 여부 같은 기술 선택은 아직 정하지 않았다.
+전체 범위는 다음 흐름을 목표로 한다. 1·2 는 유통사 쪽만 구현됐다(승인 대기는 멈춘 상태를 돌려주는 데까지). 에이전트는 ADK + Gemini 로 만든다(결정 0004). 제조사 저장소를 BigQuery 로 옮길지는 정하지 않았다.
 
 1. 조직마다 에이전트가 하나씩 뜨고, 자기 저장소만 읽는다.
 2. 상대 조직의 요청은 결정론적 반출 정책 코드를 먼저 통과한다. 통과한 결과만 요청을 처리하는 LLM 의 컨텍스트에 들어간다. 승인이 필요한 요청은 소유자의 승인을 기다리는 상태로 멈춘다.

@@ -30,4 +30,5 @@ dunnhumby, "Breakfast at the Frat" Source File — https://www.dunnhumby.com/sou
 | pyarrow | Apache-2.0 |
 | openpyxl | MIT |
 | certifi | MPL-2.0 |
+| google-adk | Apache-2.0 |
 | pytest (dev) | MIT |

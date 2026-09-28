@@ -7,3 +7,9 @@ __pycache__/
 /data/
 
 .dryforge/
+
+# LLM API keys
+.env
+
+# ADK local session store (adk run/web)
+.adk
