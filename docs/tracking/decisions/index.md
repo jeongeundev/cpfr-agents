@@ -6,3 +6,4 @@
 | [0002](0002-kellogg-and-derived-manufacturer-data.md) | 우리 제조사는 Kellogg, 제조사 데이터는 POS 에서 파생한다 | 2026-09-27 |
 | [0003](0003-deterministic-export-policy.md) | 반출 정책은 소유자 측 결정론적 코드로 강제한다 | 2026-09-27 |
 | [0004](0004-retailer-agent-adk-and-policy-values.md) | 유통사 에이전트는 ADK + Gemini, 반출 정책은 등급 단일 묶음 + 짝 가림 + 판매량·매출 지배 규칙 | 2026-09-28 |
+| [0005](0005-a2a-manufacturer-to-retailer.md) | 조직 간 통신은 A2A 자연어 + 결과 표, 토큰 인증, 사람이 승인하는 ③ 대기·재개, 제조사 질문은 문장 틀 | 2026-09-29 |

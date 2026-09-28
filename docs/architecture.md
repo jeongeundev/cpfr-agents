@@ -2,7 +2,7 @@
 
 ## 구성 요소와 연결
 
-두 조직(유통사, 제조사)이 각자 자기 데이터 저장소를 갖고, 원본을 서로 넘기지 않는다. 현재 구현된 것은 데이터 층(원본 수집 → 조직별 저장소 생성 → 평가용 데이터 생성)과 유통사 에이전트다. 제조사 에이전트, 조직 간 통신(A2A), 합의 예측은 아직 없다.
+두 조직(유통사, 제조사)이 각자 자기 데이터 저장소를 갖고, 원본을 서로 넘기지 않는다. 현재 구현된 것은 세 가지다. 데이터 층(원본 수집 → 조직별 저장소 생성 → 평가용 데이터 생성), A2A 서버로 게시된 유통사 에이전트, 그리고 A2A 로 유통사에 질문하는 제조사 에이전트다. 통신은 제조사 → 유통사 한 방향이다. 제조사 반출 정책, 유통사 → 제조사 방향, 합의 예측은 아직 없다.
 
 ```
 dunnhumby zip (HTTPS)
@@ -31,9 +31,15 @@ data/raw/transactions  ──cpfr.data.backtest.split──▶ (학습 구간, �
 | `cpfr.retailer.audit` | 판정 한 건을 JSON 한 줄로 추가 | → `data/retailer/audit.jsonl` |
 | `cpfr.retailer.tools` | 요청자·기준 주에 묶인 LLM 도구 5개. store·policy·audit 를 이어 붙임 | store, policy, audit 에 의존 |
 | `cpfr.retailer.agent` | Gemini 를 쓰는 ADK `LlmAgent`. 도구는 tools 의 5개뿐 | tools 에 의존 |
-| `agents/retailer/agent.py` | ADK 실행 도구(`adk run`/`adk web`)용 진입점. 환경 변수로 agent 를 만듦 | `cpfr.retailer.agent` 에 의존 |
+| `agents/retailer/agent.py` | ADK 실행 도구(`adk run`/`adk web`)용 진입점. 환경 변수로 agent 를 만듦(요청자 고정, 승인 대기 기록 없음) | `cpfr.retailer.agent` 에 의존 |
+| `cpfr.retailer.approvals` | ③ 승인 대기 기록(상태·전이)과 소유자 승인 명령어. 프로세스 간 파일 잠금 | → `data/retailer/approvals.json`, 감사 기록 |
+| `cpfr.retailer.server` | 유통사 에이전트의 A2A 서버(JSON-RPC, A2A 1.0). 토큰 인증, 요청자별 격리, 승인 대기·재개 | agent, tools, approvals, audit 에 의존. a2a-sdk + ADK Runner |
+| `cpfr.manufacturer.store` | 제조사 저장소 읽기. 출고는 기준 주 + 7일까지, 프로모션 계획은 전 기간 | `data/manufacturer/*.parquet` → DataFrame |
+| `cpfr.manufacturer.tools` | 자사 데이터 도구 3개와 유통사 질문 도구 3개(문장 틀, 인자 검사, A2A 클라이언트) | store 에 의존. 유통사 서버와는 A2A 로만 |
+| `cpfr.manufacturer.agent` | Gemini 를 쓰는 ADK `LlmAgent`. 도구는 tools 의 6개뿐 | tools 에 의존 |
+| `agents/manufacturer/agent.py` | 제조사 에이전트의 ADK 실행 진입점 | `cpfr.manufacturer.agent` 에 의존 |
 
-`cpfr.retailer` 는 `cpfr.data` 의 어떤 모듈도 import 하지 않는다. 유통사 DB 파일을 읽을 뿐이다.
+`cpfr.retailer` 는 `cpfr.data` 의 어떤 모듈도 import 하지 않는다. 유통사 DB 파일을 읽을 뿐이다. `cpfr.manufacturer` 는 `cpfr.retailer` 와 `cpfr.data` 의 금지 모듈을 import 하지 않는다. 두 조직 코드를 잇는 것은 HTTP 위의 A2A 호출뿐이다.
 
 ## 유통사 에이전트의 요청 처리 흐름
 
@@ -56,6 +62,26 @@ data/raw/transactions  ──cpfr.data.backtest.split──▶ (학습 구간, �
 
 Gemini 가 보는 것은 시스템 지시문(데이터 값 없음), 요청자 자사 상품 목록, 그리고 정책을 통과한 반환값뿐이다. 요청자·기준 주·데이터 경로는 에이전트를 만들 때 도구에 묶이고, Gemini 가 넘기는 인자로 바뀌지 않는다.
 
+## 조직 간 요청 흐름(A2A, 제조사 → 유통사)
+
+```
+제조사 담당자 ─▶ 제조사 에이전트(Gemini) ─▶ ask_retailer(request, upcs, category, start, end)
+                                              │ 코드가 인자 검사(자사 UPC·카테고리, 주 종료일)
+                                              │ 정해진 영어 문장 틀로 질문 문장 생성
+                                              ▼
+            A2A SendMessage (Authorization: Bearer <토큰>, 텍스트 조각 하나)
+                                              ▼
+유통사 서버: 토큰 → 요청자 ─▶ 요청자별 유통사 에이전트(Gemini, 기존 도구 5개)
+            (없거나 틀리면 401 + 감사)   세션 = (요청자, 대화 번호), 텍스트 조각만 모델로
+                                              │ 요청 도구: 판정 → 조회 → 감사 → 반환(기존과 같음)
+                                              ▼
+  작업(Task) 응답: 모델 문장 + artifact `policy_results` {as_of, results[도구 반환값]}
+                                              ▼
+제조사 도구: 자기 기준 주 뒤 행을 버리고, 기준 주가 다르면 as_of_mismatch 표시 ─▶ 제조사 모델
+```
+
+③(매장별)은 도구가 승인 대기 기록을 만들고, 작업이 입력 대기(input-required) 상태로 멈춘다. 유통사 소유자가 `python -m cpfr.retailer.approvals approve|reject <번호>` 로 결정한다. 제조사가 같은 작업 번호로 확인 메시지를 보내면(`check_retailer_request`), 서버는 **모델을 돌리지 않고** 승인 기록만 보고 코드로 처리한다. 승인이면 매장별 행을 한 번 내보내 작업을 완료하고, 거절이면 작업을 거절로 끝낸다. 제조사가 취소하면 열린 기록이 취소된다. 서버를 다시 만들면 남은 기록은 `abandoned` 가 된다(대기 작업은 메모리에만 있다).
+
 ## 조직 경계
 
 | | 유통사 | 제조사 |
@@ -68,7 +94,7 @@ Gemini 가 보는 것은 시스템 지시문(데이터 값 없음), 요청자 �
 
 ## 계획된 구성
 
-전체 범위는 다음 흐름을 목표로 한다. 1·2 는 유통사 쪽만 구현됐다(승인 대기는 멈춘 상태를 돌려주는 데까지). 에이전트는 ADK + Gemini 로 만든다(결정 0004). 제조사 저장소를 BigQuery 로 옮길지는 정하지 않았다.
+전체 범위는 다음 흐름을 목표로 한다. 1·2 는 제조사 → 유통사 방향이 구현됐다(유통사 반출 정책, 승인 대기·재개, 토큰 인증). 제조사 반출 정책과 유통사 → 제조사 방향은 아직 없다. 에이전트는 ADK + Gemini, 조직 간 통신은 a2a-sdk 위의 A2A 다(결정 0004, 0005). 제조사 저장소를 BigQuery 로 옮길지는 정하지 않았다.
 
 1. 조직마다 에이전트가 하나씩 뜨고, 자기 저장소만 읽는다.
 2. 상대 조직의 요청은 결정론적 반출 정책 코드를 먼저 통과한다. 통과한 결과만 요청을 처리하는 LLM 의 컨텍스트에 들어간다. 승인이 필요한 요청은 소유자의 승인을 기다리는 상태로 멈춘다.
