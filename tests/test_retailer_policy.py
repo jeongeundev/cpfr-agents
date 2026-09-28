@@ -61,8 +61,11 @@ def cells(upc, week, counts):
     return [row(_SEG_BASE[seg] + i, upc, week, segment=seg) for seg, n in counts.items() for i in range(n)]
 
 
-def mfr_rows(week, upc, units, spend):
-    return [row(900 + upc, upc, week, units=units, spend=spend)]
+def mfr_rows(week, upc, units, spend, stores=5):
+    """`stores` selling stores; the first carries all units/spend, the rest sell zero (exact sums)."""
+    return [row(1000 + 10 * upc, upc, week, units=units, spend=spend)] + [
+        row(1000 + 10 * upc + i, upc, week, units=0, spend=0) for i in range(1, stores)
+    ]
 
 
 # --- decide: judgment order ------------------------------------------------------------
@@ -355,6 +358,58 @@ def test_category_default_is_each_own_category():
     assert hidden == 2
     rows, _, hidden = compute(ME, CATEGORY, {"category": "CEREAL", "start": "2020-01-12"}, PRODUCTS, pos)
     assert rows.empty and hidden == 0
+
+
+def balanced_competitors(week):
+    return mfr_rows(week, 3, 4, 4) + mfr_rows(week, 4, 3, 3) + mfr_rows(week, 7, 3, 3)
+
+
+def test_category_hides_week_when_an_own_upc_has_few_selling_stores():
+    # W2: own upc 2 sells in 4 stores -> ① hides (2, W2), so ④ must hide W2 too.
+    pos = cat_frame(
+        [
+            mfr_rows(W1, 1, 6, 6), mfr_rows(W1, 2, 4, 4), balanced_competitors(W1),
+            mfr_rows(W2, 1, 6, 6), mfr_rows(W2, 2, 4, 4, stores=4), balanced_competitors(W2),
+            mfr_rows(W3, 1, 6, 6), balanced_competitors(W3),  # upc 2 not sold: not a cell
+        ]
+    )
+    rows, _, hidden = compute(ME, CATEGORY, {"category": "CEREAL"}, PRODUCTS, pos)
+    assert list(rows.week_end_date) == [W1, W3]
+    assert hidden == 1
+
+
+def test_category_week_hidden_by_both_rules_counts_once():
+    pos = cat_frame(
+        [
+            mfr_rows(W1, 1, 6, 6), balanced_competitors(W1),
+            # W2: single competitor (dominance) and own upc 1 in 2 stores
+            mfr_rows(W2, 1, 6, 6, stores=2), mfr_rows(W2, 3, 5, 5),
+        ]
+    )
+    rows, _, hidden = compute(ME, CATEGORY, {"category": "CEREAL"}, PRODUCTS, pos)
+    assert list(rows.week_end_date) == [W1]
+    assert hidden == 1
+
+
+def test_category_own_total_equals_disclosed_chain_total():
+    """④ own total − disclosed ① total = 0 in every disclosed ④ week, on units and spend."""
+    rng = np.random.default_rng(7)
+    rows = []
+    for week in [W1, W2, W3, W4, W5, W6]:
+        for upc in [1, 2]:
+            n = int(rng.integers(1, 9))
+            rows += [row(2000 + 10 * upc + i, upc, week, units=rng.integers(0, 5), spend=rng.uniform(0, 9))
+                     for i in range(n)]
+        rows += balanced_competitors(week)
+    pos = frame(rows)
+    cat, _, hidden = compute(ME, CATEGORY, {"category": "CEREAL"}, PRODUCTS, pos)
+    chain, _, _ = compute(ME, OWN_CHAIN, {"upcs": [1, 2]}, PRODUCTS, pos)
+    assert hidden > 0 and not cat.empty  # the seed exercises both outcomes
+    disclosed = chain.groupby("week_end_date")[["units", "spend"]].sum()
+    for got in cat.itertuples():
+        week_total = disclosed.reindex([got.week_end_date], fill_value=0).iloc[0]
+        assert got.own_units_share * got.category_units == pytest.approx(week_total.units)
+        assert got.own_spend_share * got.category_spend == pytest.approx(week_total.spend)
 
 
 # --- output restrictions and determinism -----------------------------------------------
