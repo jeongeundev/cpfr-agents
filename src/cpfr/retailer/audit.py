@@ -1,6 +1,7 @@
-"""Append-only audit log of export policy decisions.
+"""Append-only audit log of export policy decisions and approval events.
 
-One JSON line per tool call is appended to <data_dir>/retailer/audit.jsonl.
+One JSON line per event (tool call, approval transition, authentication failure) is
+appended to <data_dir>/retailer/audit.jsonl. Every line has the same field set.
 Only request metadata and counts are recorded, never data values.
 Write failures propagate so the caller can refuse to return rows.
 """
@@ -12,6 +13,24 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 PARAM_KEYS = ("upcs", "category", "start", "end")
+DECISIONS = frozenset({"allow", "deny", "needs_approval", "approved", "rejected", "cancelled", "abandoned"})
+REASONS = frozenset({
+    # policy decisions
+    "ok",
+    "unknown_requester",
+    "invalid_request",
+    "not_own_product",
+    "not_own_category",
+    "store_level_requires_approval",
+    # approval events and authentication
+    "owner_approved",
+    "owner_rejected",
+    "policy_recheck_failed",
+    "requester_cancelled",
+    "server_restart",
+    "release_failed",
+    "unauthenticated",
+})
 
 _lock = threading.Lock()
 
@@ -23,20 +42,22 @@ def audit_path(data_dir: Path | str) -> Path:
 def record(
     data_dir: Path | str,
     *,
-    requester: str,
+    requester: str | None,
     as_of: str | None,
-    request: str,
+    request: str | None,
     params: dict,
     decision: str,
     reason: str,
     rows: int,
     suppressed_cells: int | None,
     suppressed_weeks: int | None,
+    approval_id: str | None = None,
 ) -> dict:
     """Append one decision line and return the written entry.
 
     `params` holds the tool arguments as passed; only PARAM_KEYS are allowed,
-    absent keys are stored as null. The retailer directory must already exist.
+    absent keys are stored as null. `requester` and `request` are None only for an
+    authentication-failure line. The retailer directory must already exist.
     """
     unknown = set(params) - set(PARAM_KEYS)
     if unknown:
@@ -52,6 +73,7 @@ def record(
         "rows": rows,
         "suppressed_cells": suppressed_cells,
         "suppressed_weeks": suppressed_weeks,
+        "approval_id": approval_id,
     }
     line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
     path = audit_path(data_dir)
