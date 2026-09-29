@@ -102,6 +102,32 @@
 - 요청 코드·판정·이유 값 집합, 날짜 `YYYY-MM-DD`, UPC 정수, 값은 숫자 또는 null 이 아니면 호출 전체가 `failed` 다. 제조사 서버가 이유 값이나 칸 모양을 바꾸면 반대쪽 `cpfr.retailer.planner` 의 검사도 같이 바꾼다.
 - 그래서 제조사 서버는 결과 표의 `params` 를 정규화해 싣는다(감사 기록에는 받은 그대로). 모델이 문장 틀의 `any` 를 그대로 `start="any"` 로 넘기는 실수도 거절 결과로 정상 전달된다.
 
+**제조사 예측은 출고를 한 주 당겨 판매로 쓴다.**
+- 증상: 출고 주를 그대로 판매 주로 쓰면 기준선·판촉 배수가 한 주 밀려, 판촉 주가 아니라 그다음 주의 출고가 판촉 판매로 잡힌다.
+- 원인: 출고 주 w 는 판매 주 w − 7일의 체인 판매로 만든다. 판매 주 s 의 판매 대리값은 출고 주 s + 7일의 `units` 이고, 판촉 여부는 계획 주 s 로 본다.
+- 대응: `cpfr.manufacturer.forecast` 가 출고 주에서 7일을 빼 판매 주를 만들고, 판매 주가 유효 기준 주 이하인 행만 쓴다. 그래서 호출 쪽이 기준 주 + 7일 뒤 출고를 넘겨도 예측에 들어가지 않는다. 새 계산에서 출고를 판매처럼 쓸 때도 같은 정렬을 한다.
+
+**제조사 서버의 합의 재계산과 응대 도구의 예측이 같은 입력을 봐야 한다.**
+- 증상: 유통사가 받은 `forecast_weekly` 숫자를 그대로 보냈는데 제조사 수신이 `forecast_mismatch` 로 거부한다.
+- 원인: 수신 검사는 저장소 기본 범위 출고 + 전 기간 계획 + 자사 전체 UPC 로 다시 계산한다. 응대 도구가 요청 기간이나 다른 범위로 입력을 잘라 계산하면 기준선·배수가 달라진다. 예측은 UPC 마다 독립이라 UPC 로 좁히는 것은 괜찮다.
+- 대응: 예측 입력은 요청 `start`·`end` 와 무관하게 읽고 기간 자르기는 `policy.compute` 에서만 한다. 두 조직의 기준 주가 다르면 이 단계 전에 `as_of_mismatch` 로 걸린다.
+
+**판촉 문턱 상수가 두 조직에 따로 있다.**
+- `cpfr.manufacturer.forecast.PROMO_THRESHOLD` 와 `cpfr.retailer.forecast.PROMO_THRESHOLD`(둘 다 0.5). 조직 코드가 서로 import 하지 못해서다. 한쪽만 바꾸면 제조사 `promo_planned` 와 유통사가 계산한 판촉 여부가 어긋난다(합의는 유통사 계산만 쓰므로 숫자는 일관되지만 설명이 어긋난다). 바꿀 때는 두 상수와 두 경계 검사의 0.5 확인을 함께 바꾼다.
+
+**합의 메시지의 `created_at` 은 UTC 오프셋이 있어야 한다.**
+- 증상: 오프셋 없는 시각(`datetime.utcnow().isoformat()`)을 보내면 제조사 수신이 `invalid_request` 로 거부한다.
+- 원인: 수신 형식 검사가 `datetime.fromisoformat(...).utcoffset() == 0` 을 요구한다. 실행 번호도 파일 이름이 되므로 소문자 표준 UUID 문자열(`str(uuid.uuid4())`)만 받는다.
+- 대응: `dt.datetime.now(dt.UTC).isoformat()`(`+00:00` 로 끝남)을 쓴다.
+
+**`planner` 와 `consensus` 는 서로를 가리킨다.**
+- `planner` 는 `consensus` 를 모듈 수준에서 import 하고, `consensus` 는 질문(`ask`)·전송(`push`) 함수를 인자로 받는다. 명령어 `main()` 만 함수 안에서 `planner` 를 import 한다. `consensus` 모듈 수준에 `planner` import 를 올리면 순환 import 가 된다.
+
+**워크트리의 `data` 심볼릭 링크는 `.gitignore` 에 걸리지 않는다.**
+- 증상: 워크트리에서 실데이터 테스트를 돌리려고 `data` → 원래 저장소 `data/` 링크를 만들면 `git status` 에 `data` 가 추적 대상 후보로 뜬다.
+- 원인: `.gitignore` 의 `/data/` 는 끝 슬래시 때문에 디렉터리만 막고 심볼릭 링크는 막지 않는다.
+- 대응: 링크는 테스트 뒤 바로 지운다. 커밋 전에 `git status` 로 `data` 가 없는지 확인한다.
+
 ## 반복 작업 체크리스트(유통사 에이전트)
 
 **요청 도구를 추가하거나 정책 규칙을 바꿀 때**
@@ -114,8 +140,9 @@
 1. 새 A2A 호출·경로가 요청자 범위로 제한되는지(다른 요청자의 작업·대화는 없음), 요청 메시지의 텍스트 외 조각이 모델에 닿지 않는지 확인한다.
 2. `policy_results` 모양을 바꾸면 제조사 도구 파싱(`cpfr.manufacturer.tools`)과 `docs/contracts.md` 를 함께 바꾼다.
 3. 조직 간 텍스트는 양방향 모두 문장 틀뿐이다. 틀에 새 칸을 넣으면 코드 검사를 거친 값만 넣고, 받는 쪽 응대 지시문의 해석(`all`/`any`)도 함께 바꾼다.
-4. 제조사 요청 종류나 결과 칸을 바꾸면 `cpfr.manufacturer.policy`·`responder`·`server` 와 `cpfr.retailer.planner` 의 재검사, `docs/contracts.md` 를 함께 바꾼다.
-5. 확인: `tests/test_retailer_server.py`, `tests/test_manufacturer_server.py`, `tests/test_a2a_flow.py`, `tests/test_a2a_reverse_flow.py`, 두 경계 검사 통과.
+4. 제조사 요청 종류나 결과 칸을 바꾸면 `cpfr.manufacturer.policy`·`responder`·`server`(카드 스킬) 와 `cpfr.retailer.planner` 의 재검사·걸러냄(`ROW_KEYS`, `HORIZON_DAYS`), `docs/contracts.md` 를 함께 바꾼다.
+5. 합의 메시지나 영수증 모양을 바꾸면 `cpfr.retailer.consensus`(보내는 키, `_delivered`)와 `cpfr.manufacturer.server`(키 집합 검사, 영수증)를 함께 바꾼다. 수신 형식 검사는 모르는 키를 거부하므로 한쪽만 바꾸면 모든 합의가 `invalid_request` 가 된다. 유통사 기록 키는 숫자·선택만 유지한다.
+6. 확인: `tests/test_retailer_server.py`, `tests/test_manufacturer_server.py`, `tests/test_manufacturer_consensus_receive.py`, `tests/test_retailer_consensus.py`, `tests/test_a2a_flow.py`, `tests/test_a2a_reverse_flow.py`, `tests/test_a2a_consensus_flow.py`, 두 경계 검사 통과.
 
 ## 추정 기준선의 성질
 

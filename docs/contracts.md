@@ -1,6 +1,6 @@
 # 인터페이스 계약
 
-현재 계약은 **조직 저장소 스키마**, **유통사 에이전트**(요청자가 부르는 도구, 감사 기록, 승인 대기 기록), **유통사 A2A 서버**(조직 간 와이어), **제조사 에이전트**(담당자 에이전트, 반출 정책, 응대 에이전트, 제조사 A2A 서버), **유통사 담당자 에이전트**, **평가용 Python 함수**, **명령행 진입점**이다. 조직 간 통신은 양방향이다.
+현재 계약은 **조직 저장소 스키마**, **유통사 에이전트**(요청자가 부르는 도구, 감사 기록, 승인 대기 기록), **유통사 A2A 서버**(조직 간 와이어), **제조사 에이전트**(담당자 에이전트, 반출 정책, 응대 에이전트, 제조사 A2A 서버), **유통사 담당자 에이전트**, **합의 예측**(절차 반환, 조직 간 합의 메시지와 영수증, 두 조직의 합의 기록), **평가용 Python 함수**, **명령행 진입점**이다. 조직 간 통신은 양방향이다.
 
 ## 공통 규약
 
@@ -33,7 +33,7 @@
 
 - `promo_plan` 에는 세 비율 합이 0보다 큰 주만 있다. 행이 없는 주는 판촉 없음이다.
 - `shipments` 에는 첫 주 행이 없다.
-- 위 세 파일은 `cpfr.data.build` 가 만든다. 이 밖에 제조사 서버가 `audit.jsonl`(추가 쓰기)을 쓰고, 제조사가 직접 만드는 토큰 파일 `partners.json` 을 읽는다. 둘 다 저장소 스키마가 아니다.
+- 위 세 파일은 `cpfr.data.build` 가 만든다. 이 밖에 제조사 서버가 `audit.jsonl`(추가 쓰기)과 `consensus/<run_id>.json`(합의 수신)을 쓰고, 제조사가 직접 만드는 토큰 파일 `partners.json` 을 읽는다. 모두 저장소 스키마가 아니다.
 
 ## 유통사 에이전트 — `cpfr.retailer`
 
@@ -74,7 +74,7 @@
 | `ts` | UTC ISO 8601 |
 | `requester` | 요청자(직접 실행은 띄울 때 정한 값, 서버는 토큰의 제조사). 인증 실패 줄은 null |
 | `as_of` | `YYYY-MM-DD` 또는 null |
-| `request` | `own_chain_weekly` · `own_segment_weekly` · `own_store_weekly` · `category_weekly`. 인증 실패 줄은 null |
+| `request` | `own_chain_weekly` · `own_segment_weekly` · `own_store_weekly` · `category_weekly` · `consensus_push`(합의 전송, `cpfr.retailer.consensus` 가 씀). 인증 실패 줄은 null |
 | `params` | 도구가 받은 인자 그대로(`upcs, category, start, end` 중 해당하는 것). JSON 으로 못 쓰는 값은 repr 문자열 |
 | `decision`, `reason` | 반환과 같음 |
 | `rows` | 반환 행 수 |
@@ -92,6 +92,7 @@
 | 재확인 실패 / 계산 오류 | `rejected`/`policy_recheck_failed`, `abandoned`/`release_failed` | 서버 재개 |
 | 요청자 취소 / 재시작 정리 | `cancelled`/`requester_cancelled`, `abandoned`/`server_restart` | 서버 |
 | 인증 실패 | `deny`/`unauthenticated`(requester·request null, params 모두 null) | 서버 |
+| 합의 전송 | `allow`/`ok`. `requester` = 제조사 이름, `as_of` = 설정 값, `params` = `{upcs: 칸 UPC 오름차순, category: null, start: 첫 예측 주, end: 마지막 예측 주}`, `rows` = 칸 수, `suppressed_*`·`approval_id` null | 합의 절차(전송 직전) |
 
 승인 이벤트 줄의 `params`·`as_of` 는 승인 기록에 적힌 값이다.
 
@@ -152,10 +153,12 @@
 
 ## 제조사 반출 정책 — `cpfr.manufacturer.policy`
 
-- `decide(request, params, own_upcs, horizon_end) -> (decision, reason)`: 계획·출고 행 없이 판정한다. 순서: 인자 형식 오류(`invalid_request`) → 자사 아닌 UPC(`not_own_product`) → 계획의 `start`·`end` 가 `horizon_end` 뒤(`beyond_horizon`) → `allow`/`ok`.
+- `decide(request, params, own_upcs, horizon_end) -> (decision, reason)`: 계획·출고 행 없이 판정한다. 순서: 인자 형식 오류(`invalid_request`) → 자사 아닌 UPC(`not_own_product`) → 계획·예측의 `start`·`end` 가 `horizon_end` 뒤(`beyond_horizon`) → `allow`/`ok`.
 - `parse_upc(value) -> int`, `parse_date(value) -> date | None`: 정책과 서버의 결과 표 정규화가 같은 방식으로 인자를 읽게 하는 공개 함수.
-- `compute(request, params, frame, effective_as_of) -> DataFrame`: `allow` 가 아닌 요청이면 `ValueError`(소유 UPC 는 다시 보지 않으므로 호출 쪽이 `decide` 를 먼저 부르고 자사 행만 넘긴다). 출고 `+7일`, 계획 범위 끝(`end` 생략 시) 적용, `(upc, week_end_date)` 정렬, 값은 저장소 그대로.
-- 상수 `HORIZON_DAYS = 91`, `SHIPMENT_LAG_DAYS = 7`, `horizon_end(effective_as_of)`. 요청 코드 `PROMO_PLAN = "promo_plan_weekly"`, `SHIPMENTS = "shipments_weekly"`.
+- `compute(request, params, frame, effective_as_of) -> DataFrame`: `allow` 가 아닌 요청이면 `ValueError`(소유 UPC 는 다시 보지 않으므로 호출 쪽이 `decide` 를 먼저 부르고 자사 행만 넘긴다). 출고 `+7일`, 계획·예측 범위 끝(`end` 생략 시) 적용, 예측은 `effective_as_of` 이하 주 제외, `(upc, week_end_date)` 정렬. `frame` 은 계획·출고 행(값 그대로) 또는 예측 프레임.
+- 상수 `HORIZON_DAYS = 91`, `SHIPMENT_LAG_DAYS = 7`, `horizon_end(effective_as_of)`. 요청 코드 `PROMO_PLAN = "promo_plan_weekly"`, `SHIPMENTS = "shipments_weekly"`, `FORECAST = "forecast_weekly"`.
+
+**예측 — `cpfr.manufacturer.forecast.forecast(shipments, promo_plan, upcs, effective_as_of) -> DataFrame`.** 순수 함수, 디스크를 읽지 않는다. 컬럼 `upc, week_end_date, forecast_units, baseline_units, lift, promo_planned`, 예측이 있는 UPC 마다 13주(유효 기준 주 + 7일 × 1…13), `(upc, week_end_date)` 정렬. 판매 주가 유효 기준 주 이하인 출고만 쓴다(넘겨도 무시). 상수 `PROMO_THRESHOLD = 0.5`, `WINDOW_WEEKS = 13`, `HORIZON_WEEKS = 13`. 계산 규칙은 business-rules 의 합의 예측 절.
 
 ## 제조사 응대 에이전트 — `cpfr.manufacturer.responder`
 
@@ -166,6 +169,7 @@
 | `list_own_products()` | 없음 | 자사 상품 `[{upc, description, category, sub_category, product_size}]`. 감사 없음 |
 | `promo_plan_weekly(upcs, start, end)` | `upcs: list[int] | None`(생략·빈 목록 = 자사 전체), 날짜 선택 | 행 키 `upc, week_end_date` + `feature_share, display_share, tpr_share, avg_discount` |
 | `shipments_weekly(upcs, start, end)` | 같음 | 행 키 `upc, week_end_date` + `cases, units` |
+| `forecast_weekly(upcs, start, end)` | 같음 | 행 키 `upc, week_end_date` + `forecast_units, baseline_units, lift`(실수), `promo_planned`(bool). 입력은 요청 기간과 무관하게 읽고(`upcs` 만 반영) 기간은 `compute` 가 자름 |
 
 - 요청 도구 반환은 항상 세 키 `decision` ∈ {`allow`, `deny`}, `reason` ∈ {`ok`, `invalid_request`, `not_own_product`, `beyond_horizon`}, `rows`(`allow` 가 아니면 빈 목록, 날짜 `YYYY-MM-DD`, NaN → null, `(upc, week_end_date)` 순).
 - 순서: 판정 → 조회 → 감사 → 반환. 감사 실패는 예외다.
@@ -177,10 +181,12 @@
 |---|---|
 | `requester` | 토큰의 유통사 이름. 인증 실패 줄은 null |
 | `as_of` | 설정한 기준 주 또는 null |
-| `request` | `promo_plan_weekly` · `shipments_weekly`. 인증 실패 줄은 null |
+| `request` | `promo_plan_weekly` · `shipments_weekly` · `forecast_weekly` · `consensus_receive`(합의 수신). 인증 실패 줄은 null |
 | `params` | `upcs, start, end` 를 받은 그대로(JSON 으로 못 쓰는 값은 repr 문자열). 인증 실패 줄은 모두 null |
-| `decision`, `reason` | 반환과 같음. 인증 실패는 `deny`/`unauthenticated` |
-| `rows` | 반환 행 수 |
+| `decision`, `reason` | 반환과 같음. 인증 실패는 `deny`/`unauthenticated`. 합의 수신은 `allow`/`ok` 또는 `deny`/(`invalid_request` · `not_own_product` · `as_of_mismatch` · `forecast_mismatch` · `duplicate_run`) |
+| `rows` | 반환 행 수. 합의 수신은 메시지 형식을 읽을 수 있으면 칸 수, 아니면 0 |
+
+합의 수신 줄의 `params` 는 `{upcs: 칸 UPC 오름차순(중복 없음), start: 첫 예측 주, end: 마지막 예측 주}` 다. 형식 거부로 칸을 다 읽지 못하면 읽을 수 있는 만큼만 적고(읽은 UPC 가 없으면 `[]`), `cells` 가 목록이 아니면 셋 다 null 이다. 숫자 값과 실행 번호는 적지 않는다.
 
 `manufacturer/` 디렉터리가 없으면 만들지 않고 실패한다.
 
@@ -189,9 +195,9 @@
 **만들기.** `create_app(data_dir, as_of=None, model=DEFAULT_MODEL, tokens=None, host, port) -> Starlette`. `tokens` 는 항목이 정확히 하나인 `{토큰: 유통사}` dict 또는 파일 경로(생략 시 `data_dir/manufacturer/partners.json`). 파일이 없거나, 비었거나, 형식이 틀렸거나, 항목이 둘 이상이면 `RuntimeError`. 경로는 앱을 만들 때 붙는다(lifespan 불필요). 종료 때 `app.state.request_handler.aclose()`.
 
 **와이어(a2a-sdk 1.1.5, A2A 1.0, JSON-RPC).**
-- 에이전트 카드 `GET /.well-known/agent-card.json`(토큰 불필요): 요청 종류 두 개의 설명과 Bearer 보안 방식만. `streaming=false`, `push_notifications=false`.
+- 에이전트 카드 `GET /.well-known/agent-card.json`(토큰 불필요): 요청 종류 세 개(`promo_plan_weekly`, `shipments_weekly`, `forecast_weekly`)의 설명과 Bearer 보안 방식만. `streaming=false`, `push_notifications=false`.
 - 그 밖의 호출: `POST /`, `Authorization: Bearer <토큰>`, `A2A-Version: 1.0`. 토큰이 없거나 틀리면 HTTP 401.
-- 요청 메시지의 텍스트 조각만 모델로 간다. 텍스트가 없으면 모델 없이 실패. 확장 요청 헤더는 무시. 스트리밍·구독·푸시 알림·확장 카드·v0.3 호환은 꺼져 있다.
+- 합의 조각(`kind` 가 `cpfr.consensus.v1` 인 데이터 조각)이 없는 메시지는 텍스트 조각만 모델로 간다(다른 조각은 버림). 텍스트가 없으면 모델 없이 실패. 합의 조각이 있으면 아래 합의 수신 경로로 간다. 확장 요청 헤더는 무시. 스트리밍·구독·푸시 알림·확장 카드·v0.3 호환은 꺼져 있다.
 - 작업 상태: 완료(completed) 또는 실패(failed). 대기 상태가 없다. 끝난 작업에 보내면 오류, 취소는 받지 않는다.
 - 응답 작업에는 `policy_results` artifact 가 항상 하나 있다. 데이터 조각 하나:
 
@@ -204,6 +210,13 @@
 
   `as_of` 는 설정한 기준 주. `params` 는 정규화해 싣는다(UPC 정수 목록, 날짜 `YYYY-MM-DD` 또는 null, 읽을 수 없는 칸은 `[]`/null. 감사 기록에는 받은 그대로). `upcs: []` 는 "자사 전체"와 "읽을 수 없음"(이때는 거절이라 행 없음) 둘 다를 뜻한다.
 
+**합의 수신 경로.** 모델을 부르지 않는다.
+- 새 작업의 메시지 조각이 합의 조각 **하나뿐**이면 수신 검사를 한다. 합의 조각에 텍스트나 다른 조각이 섞였거나, 이미 있는 작업으로 온 메시지에 합의 조각이 있으면 `deny`/`invalid_request` 로 거부한다(영수증 `run_id` null).
+- 수신 검사 순서와 이유 값: 형식 `invalid_request` → 자사 UPC `not_own_product` → 기준 주 `as_of_mismatch` → 칸 집합(자사 상품 × 서버 유효 기준 주 뒤 13주, 중복 없음) `invalid_request` → 제조사 예측 재계산 비교(`math.isclose`, 상대 1e-9) `forecast_mismatch` → 같은 실행 번호 기록 있음 `duplicate_run` → `allow`/`ok`. 형식 조건: 아래 합의 메시지의 키가 모두 있고 다른 키가 없음(모든 층), 실행 번호는 소문자 표준 UUID 문자열, `created_at` 은 UTC 오프셋(`+00:00`)이 붙은 ISO 8601, 날짜 `YYYY-MM-DD`, 숫자는 유한하고 0 이상(bool 은 숫자 아님, `upc`·`units` 는 정수로 떨어지는 double 허용), `params` 두 값은 0 초과 1 이하, `source` ∈ {`average`, `manufacturer`, `retailer`}, `flagged` bool.
+- 응답: 저장했으면 작업 완료, 거부면 실패. 두 경우 모두 artifact `consensus_receipt` 하나에 데이터 조각 하나 `{"run_id": "문자열 | null", "decision": "allow | deny", "reason": "..."}`. `run_id` 는 메시지의 실행 번호가 표준 UUID 로 읽히면 그 값, 아니면 null. 이 경로의 응답에는 `policy_results` 가 없다. 서버 문장은 고정 영어 문장이다.
+- 저장소를 읽을 수 없거나 감사 기록을 쓰지 못하는 등 예상 밖 오류면 영수증 없이 실패로 끝난다(허용을 보고하지 않는다).
+- 저장: `data_dir/manufacturer/consensus/<run_id>.json` = 받은 메시지(정수 칸은 int 로 되돌림) + `received_at`(UTC ISO 8601). 배타적 생성이라 덮어쓰지 않는다. `consensus/` 가 없으면 만들고, `manufacturer/` 가 없으면 만들지 않고 실패한다. 파일을 쓴 뒤 허용 감사 줄을 쓰고, 그 줄을 못 쓰면 파일을 지운다.
+
 ## 유통사 담당자 에이전트 — `cpfr.retailer.planner`
 
 **만들기.** `build_planner_agent(data_dir, manufacturer_url, token, manufacturer_name, as_of=None, model=DEFAULT_MODEL, http_client=None) -> LlmAgent`(이름 `retailer_planner`, 모델을 부르지 않음), `planner_from_env()`(`CPFR_MANUFACTURER_URL`·`CPFR_MANUFACTURER_TOKEN`·`CPFR_MANUFACTURER_NAME` 필수, 없으면 `RuntimeError`). `manufacturer_name` 의 상품이 유통사 `products` 에 없으면 `ValueError`. 도구 묶음은 `build_tools(data_dir, manufacturer_url, token, manufacturer_name, as_of=None, http_client=None)`. 유효 기준 주는 `as_of`, 없으면 `pos_weekly` 의 마지막 주(도구를 만들 때 한 번 읽음). 어떤 서버에도 게시하지 않는다.
@@ -212,11 +225,43 @@
 |---|---|---|
 | `list_products()` | 없음 | 유통사 전 상품 `[{upc, description, manufacturer, category, sub_category, product_size}]` |
 | `chain_weekly_sales(upcs, start, end)` | `upcs` 필수, 날짜 선택 | `{"error": str | null, "rows": [{upc, week_end_date, units, spend}]}`. 전 브랜드, 유효 기준 주 이하. `upcs` 가 비었거나 날짜 형식이 틀리면 조회 없이 `error` |
-| `ask_manufacturer(request, upcs, start, end)` | `request` 필수(`promo_plan_weekly`·`shipments_weekly`), `upcs` 생략·빈 목록 = 그 제조사 상품 전체 | 아래 반환 |
+| `ask_manufacturer(request, upcs, start, end)` | `request` 필수(`promo_plan_weekly`·`shipments_weekly`·`forecast_weekly`), `upcs` 생략·빈 목록 = 그 제조사 상품 전체 | 아래 반환 |
+| `run_consensus()` | 없음 | 합의 한 번 실행(계산 → 질문 → 규칙 → 감사 → 전송 → 저장). 아래 합의 예측 반환 |
 
 - `ask_manufacturer` 검사: 요청 코드, 정수 UPC 가 모두 `manufacturer == manufacturer_name` 인 상품(경쟁사 UPC 는 보내지 않음), 날짜 형식·7일 간격 주 종료일·`start ≤ end`. 미래 날짜 허용. 어기면 아무것도 보내지 않고 `invalid`.
 - 보내는 문장은 `planner.REQUEST_TEMPLATE` 뿐이다(`upcs` 는 오름차순 정수 또는 `all`, 날짜는 `YYYY-MM-DD` 또는 `any`). 제조사 응대 지시문이 `all`/`any` 를 인자 생략으로 읽도록 짝을 맞춰 두었다.
-- **반환**: `status` ∈ {`completed`, `failed`, `invalid`}, `request_id`(UUID 형식일 때만, 아니면 null), `results`(칸마다 재검사하고 걸러낸 `policy_results.results`), `manufacturer_as_of`, `as_of_mismatch`(설정한 기준 주끼리, 한쪽만 null 포함), `dropped_rows`, `reason`. 제조사 문장은 없다. 걸러냄: 출고는 유효 기준 주 + 7일, 계획은 + 91일 뒤 행을 버린다. 401, 통신 오류, 완료가 아닌 작업, `policy_results` 가 없거나 둘 이상이거나 칸 하나라도 계약과 다르면 `failed`(이유에는 예외 종류·HTTP 상태만).
+- **반환**: `status` ∈ {`completed`, `failed`, `invalid`}, `request_id`(UUID 형식일 때만, 아니면 null), `results`(칸마다 재검사하고 걸러낸 `policy_results.results`), `manufacturer_as_of`, `as_of_mismatch`(설정한 기준 주끼리, 한쪽만 null 포함), `dropped_rows`, `reason`. 제조사 문장은 없다. 걸러냄: 출고는 유효 기준 주 + 7일, 계획·예측은 + 91일 뒤 행을 버린다. 401, 통신 오류, 완료가 아닌 작업, `policy_results` 가 없거나 둘 이상이거나 칸 하나라도 계약과 다르면 `failed`(이유에는 예외 종류·HTTP 상태만). 칸 재검사: 계획·출고 값은 숫자 또는 null, 예측의 `forecast_units`·`baseline_units`·`lift` 는 null 이 아닌 유한한 int 또는 float(bool 아님), `promo_planned` 는 bool.
+
+## 합의 예측 — `cpfr.retailer.consensus`
+
+**함수.** `rel_diff(r, m)`, `is_promo(plan_row)`, `combine(upc, week, r, m, plan_promo) -> 칸`, `run(*, data_dir, manufacturer_name, own_upcs, configured, effective, ask, push) -> 반환`(`ask` 는 planner 의 `ask_manufacturer`, `push(payload)` 는 데이터 조각 하나를 보내고 응답 작업을 돌려줌). 상수 `DIFF_THRESHOLD = 0.2`, `KIND = "cpfr.consensus.v1"`. 유통사 예측은 `cpfr.retailer.forecast.forecast(chain_rows, upcs, effective_as_of) -> (DataFrame[upc, week_end_date, retailer_forecast], evidence)`(순수 함수, 상수 `PROMO_THRESHOLD = 0.5`, `WINDOW_WEEKS = 13`, `HORIZON_WEEKS = 13`). 감사 기록을 쓰지 못하면 `run` 은 예외다.
+
+**반환**(`run_consensus` 와 명령어 공통):
+
+```json
+{"status": "completed | aborted",
+ "reason": "ok | incomplete_forecast | manufacturer_failed | manufacturer_denied | as_of_mismatch | recipient_mismatch",
+ "run_id": "uuid | null", "as_of": "YYYY-MM-DD | null", "delivered": "true | false | null",
+ "flagged_cells": 0,
+ "cells": [{"upc": 0, "week_end_date": "YYYY-MM-DD", "retailer_forecast": 0.0, "manufacturer_forecast": 0.0,
+            "rel_diff": 0.0, "flagged": false, "consensus": 0.0, "source": "average | manufacturer | retailer"}]}
+```
+
+- `completed` 는 항상 `reason = ok`(전달 실패여도, `delivered = false` 로 드러남). `aborted` 면 `run_id`·`delivered` null, `flagged_cells` 0, `cells` 빈 목록. `as_of` 는 설정한 기준 주(없으면 null). `cells` 는 `(upc, week_end_date)` 순. 제조사 문장은 없다.
+- 중단 이유의 조건과 순서는 business-rules 의 합의 예측 절. 중단이면 어느 쪽에도 기록·감사 줄이 없다.
+
+**합의 메시지(유통사 → 제조사).** `SendMessage` 하나, 조각은 텍스트 없는 데이터 조각 하나. 헤더는 다른 호출과 같다(`Authorization: Bearer`, `A2A-Version: 1.0`).
+
+```json
+{"kind": "cpfr.consensus.v1", "run_id": "uuid4", "as_of": "YYYY-MM-DD | null", "created_at": "UTC ISO 8601 (+00:00)",
+ "params": {"diff_threshold": 0.2, "promo_threshold": 0.5},
+ "cells": [/* 반환의 cells 와 같은 8개 키 */],
+ "retailer_evidence": [{"upc": 0, "baseline_units": 0.0, "weeks": [{"week_end_date": "YYYY-MM-DD", "units": 0}]}]}
+```
+
+- 전달됨(`delivered = true`)은 작업 완료 + `consensus_receipt` artifact 정확히 하나 + 그 안 데이터 조각 정확히 하나 + `run_id` 일치 + `allow`/`ok` 일 때뿐이다. 그 밖(통신 오류, 401, 실패 작업, 거부, 영수증 없음·여럿)은 `false`.
+
+**유통사 기록 — `data_dir/retailer/consensus/<run_id>.json`.** 키는 정확히 `run_id, as_of, created_at, manufacturer, params, delivered, cells`(칸은 반환과 같은 8개 키). 실행마다 새 파일(배타적 생성). `consensus/` 가 없으면 만들고, `retailer/` 가 없으면 만들지 않고 실패한다. 이 파일을 쓰는 것은 `cpfr.retailer.consensus` 뿐이다.
 
 ## 평가 함수 (평가자 전용)
 
@@ -248,4 +293,5 @@
 | `python -m cpfr.retailer.approvals list [--all]` / `approve <번호>` / `reject <번호>` | `--data-dir` 또는 `CPFR_DATA_DIR` | 대기 목록, 승인(경고 출력)·거절 | 대상이 pending 이 아니거나 없는 번호면 종료 코드 1, `retailer/` 가 없으면 2 |
 | `adk run agents/manufacturer` / `adk web agents` | `CPFR_RETAILER_URL`, `CPFR_RETAILER_TOKEN`(필수), `CPFR_AS_OF`, `CPFR_DATA_DIR`, `CPFR_MODEL`, Gemini 키 | 제조사 담당자 에이전트와 대화 | 필수 값이 없으면 에이전트 로드 실패 |
 | `python -m cpfr.manufacturer.server` | `CPFR_DATA_DIR`, `CPFR_AS_OF`, `CPFR_MODEL`, `CPFR_PARTNER_TOKENS`(기본 `data/manufacturer/partners.json`), `CPFR_HOST`(기본 `localhost`), `CPFR_PORT`(기본 `8002`), Gemini 키 | 제조사 A2A 서버 | 토큰 파일이 없거나, 비었거나, 형식이 틀렸거나, 항목이 둘 이상이면 종료 코드 2 |
+| `python -m cpfr.retailer.consensus` | `CPFR_MANUFACTURER_URL`, `CPFR_MANUFACTURER_TOKEN`, `CPFR_MANUFACTURER_NAME`(필수), `CPFR_AS_OF`, `CPFR_DATA_DIR`. Gemini 키 불필요(제조사 서버 쪽 응대 모델에는 필요) | 표준 출력에 합의 반환 JSON | `completed` 면 0(전달 실패여도), `aborted` 면 1, 설정 오류(필수 환경 변수 누락, 유통사 `products` 에 없는 제조사 이름, 유통사 DB 없음)는 2(표준 오류에 한 줄) |
 | `adk run agents/retailer_planner` / `adk web agents` | `CPFR_MANUFACTURER_URL`, `CPFR_MANUFACTURER_TOKEN`, `CPFR_MANUFACTURER_NAME`(필수), `CPFR_AS_OF`, `CPFR_DATA_DIR`, `CPFR_MODEL`, Gemini 키 | 유통사 담당자 에이전트와 대화 | 필수 값이 없으면 로드 실패, 제조사 이름이 없는 이름이면 `ValueError` |
