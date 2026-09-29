@@ -169,12 +169,36 @@ class _PartnerContextBuilder(ServerCallContextBuilder):
 # --- executor -------------------------------------------------------------------------------
 
 
+def _wire_upcs(value) -> list[int]:
+    """UPCs as ints in the given order; [] when omitted or when any UPC cannot be parsed."""
+    if not isinstance(value, (list, tuple)):
+        return []
+    try:
+        return [policy._parse_upc(u) for u in value]
+    except (ValueError, TypeError):
+        return []
+
+
+def _wire_date(value) -> str | None:
+    """A YYYY-MM-DD date string, or None when omitted or unparseable."""
+    try:
+        parsed = policy._parse_date(value)
+    except (ValueError, TypeError):
+        return None
+    return parsed.isoformat() if parsed else None
+
+
 def _wire_item(item: dict) -> dict:
-    """A request-tool result in wire form: omitted upcs (all own products) become []."""
+    """A request-tool result in wire form: params normalized field by field.
+
+    The wire contract allows only a list of int UPCs and null or YYYY-MM-DD dates, so each
+    field that cannot be parsed the way the policy parses it (e.g. start "any", upcs "all")
+    is sent as its empty value ([] or null); the other fields keep their parsed values. Such
+    requests are deny/invalid_request with no rows. The audit log keeps params as received.
+    """
     params = item["params"]
-    upcs = params.get("upcs")
-    return {**item, "params": {"upcs": [] if upcs is None else upcs, "start": params.get("start"),
-                               "end": params.get("end")}}
+    return {**item, "params": {"upcs": _wire_upcs(params.get("upcs")), "start": _wire_date(params.get("start")),
+                               "end": _wire_date(params.get("end"))}}
 
 
 class ResponderExecutor(AgentExecutor):

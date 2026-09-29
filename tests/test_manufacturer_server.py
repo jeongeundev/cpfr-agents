@@ -424,6 +424,45 @@ def test_allowed_rows_and_all_products_appear(app, model):
         (1001, PLAN_WEEKS[1].isoformat()), (1002, PLAN_WEEKS[1].isoformat())]
 
 
+def _planner_parses(task):
+    """The retailer-side client accepts every result of the reply."""
+    from cpfr.retailer import planner
+
+    return [planner._clean_result(r) for r in _table(task)["results"]]
+
+
+def test_string_upcs_go_out_as_ints(app, model, data_dir):
+    model.script = [call("shipments_weekly", upcs=["1001"], start=SHIP_WEEKS[2].isoformat()), "ok"]
+    task = _ask(app, "shipments")
+    [item] = _table(task)["results"]
+    assert (item["decision"], item["reason"]) == ("allow", "ok")
+    assert item["params"] == {"upcs": [1001], "start": SHIP_WEEKS[2].isoformat(), "end": None}
+    assert _planner_parses(task)[0]["params"]["upcs"] == [1001]
+    [line] = _audit(data_dir)
+    assert line["params"]["upcs"] == ["1001"]  # the audit keeps args as received
+
+
+@pytest.mark.parametrize(
+    "args,wire",
+    [
+        ({"upcs": "all", "start": "any"}, {"upcs": [], "start": None, "end": None}),
+        ({"upcs": [1001], "start": "any", "end": ""}, {"upcs": [1001], "start": None, "end": None}),
+        ({"upcs": ["x"], "end": "2011-02-30"}, {"upcs": [], "start": None, "end": None}),
+        ({"start": PLAN_WEEKS[2].isoformat(), "end": "next week"},
+         {"upcs": [], "start": PLAN_WEEKS[2].isoformat(), "end": None}),
+    ],
+)
+def test_invalid_args_go_out_in_contract_shape(app, model, data_dir, args, wire):
+    model.script = [call("promo_plan_weekly", **args), "refused"]
+    task = _ask(app, "plan")
+    [item] = _table(task)["results"]
+    assert (item["decision"], item["reason"], item["rows"]) == ("deny", "invalid_request", [])
+    assert item["params"] == wire
+    assert _planner_parses(task)[0]["params"] == wire
+    [line] = _audit(data_dir)
+    assert line["params"] == {"upcs": None, "start": None, "end": None, **args}
+
+
 def test_artifact_as_of_is_null_when_unset(data_dir, model):
     model.script = [call("shipments_weekly", upcs=[1001]), "ok"]
     app = server.create_app(data_dir, model=model, tokens=TOKENS)
