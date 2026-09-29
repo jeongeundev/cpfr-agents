@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from cpfr.retailer.forecast import PROMO_THRESHOLD
+
 ROOT = Path(__file__).resolve().parents[1]
 SCAN_DIRS = [
     (ROOT / "src" / "cpfr" / "retailer", "cpfr.retailer"),
@@ -19,7 +21,10 @@ SCAN_DIRS = [
 FORBIDDEN_MODULES = {"cpfr.manufacturer"} | {f"cpfr.data.{m}" for m in ("inject", "backtest", "owners", "build", "fetch")}
 FORBIDDEN_PATH_PARTS = {"raw", "manufacturer"}
 FORBIDDEN_PATH_STRINGS = ("data/raw", "data/manufacturer")
-KNOWN_MODULES = {"store", "policy", "audit", "tools", "agent", "approvals", "server", "planner"}
+KNOWN_MODULES = {"store", "policy", "audit", "tools", "agent", "approvals", "server", "planner", "forecast", "consensus"}
+# The retailer server also answers competing manufacturers, so the modules that serve requests
+# must not reach the consensus folder (Kellogg numbers) at all: not by import, not by path.
+RESPONDER_MODULES = ("server", "tools", "agent", "policy", "store", "audit", "approvals")
 
 
 def _resolve_relative(package: str, level: int, module: str | None) -> str:
@@ -163,3 +168,61 @@ def test_checker_passes_clean_module(tmp_path):
         encoding="utf-8",
     )
     assert check_source(module.read_text(encoding="utf-8"), "cpfr.retailer") == []
+
+
+def check_no_consensus(source: str) -> list[str]:
+    """Flag every line that mentions `consensus` (import of cpfr.retailer.consensus in any form,
+    or a consensus path string or path part). Responder code has no reason to name it at all."""
+    return [
+        f"line {n}: {line.strip()}" for n, line in enumerate(source.splitlines(), 1) if "consensus" in line.lower()
+    ]
+
+
+def _responder_files() -> list[Path]:
+    src = ROOT / "src" / "cpfr" / "retailer"
+    return [src / f"{m}.py" for m in RESPONDER_MODULES] + sorted((ROOT / "agents" / "retailer").rglob("*.py"))
+
+
+def test_responder_files_exist():
+    assert all(p.exists() for p in _responder_files())
+    assert ROOT / "agents" / "retailer" / "agent.py" in _responder_files()
+
+
+@pytest.mark.parametrize("path", _responder_files(), ids=lambda v: str(v))
+def test_responder_never_reaches_consensus(path):
+    assert check_no_consensus(path.read_text(encoding="utf-8")) == []
+
+
+CONSENSUS_SNIPPETS = [
+    "import cpfr.retailer.consensus",
+    "import cpfr.retailer.consensus as c",
+    "from cpfr.retailer import consensus",
+    "from cpfr.retailer.consensus import run_consensus",
+    "from . import consensus",
+    "from .consensus import run_consensus",
+    "import importlib\nimportlib.import_module('cpfr.retailer.consensus')",
+    "from pathlib import Path\np = Path(data_dir) / 'retailer' / 'consensus'",
+    "p = 'data/retailer/consensus/latest.json'",
+    "import os\np = os.path.join(d, 'consensus')",
+]
+
+
+@pytest.mark.parametrize("snippet", CONSENSUS_SNIPPETS)
+def test_consensus_checker_flags_forbidden_pattern(snippet):
+    assert check_no_consensus(snippet + "\n") != []
+
+
+def test_consensus_checker_passes_clean_module():
+    source = (
+        "from pathlib import Path\n"
+        "from cpfr.retailer import audit, policy\n"
+        "from cpfr.retailer.store import RetailerStore\n"
+        "def f(data_dir):\n"
+        "    return Path(data_dir) / 'retailer' / 'retailer.duckdb'\n"
+    )
+    assert check_no_consensus(source) == []
+
+
+def test_promo_threshold_matches_manufacturer_value():
+    # The manufacturer side holds the same constant; each side pins it to 0.5 in its own test.
+    assert PROMO_THRESHOLD == 0.5
