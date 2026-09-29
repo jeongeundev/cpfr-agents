@@ -81,6 +81,17 @@ class ManufacturerStore:
         return self._weekly("shipments", upcs, start, end, bound)
 
     @property
+    def last_week(self) -> dt.date:
+        """The latest week_end_date in the whole shipments file, read regardless of as_of."""
+        with duckdb.connect() as con:
+            (value,) = con.execute(
+                "select max(week_end_date) from read_parquet(?)", [str(self.dir / "shipments.parquet")]
+            ).fetchone()
+        if value is None:
+            raise ValueError("no week_end_date in shipments")
+        return pd.Timestamp(value).date()
+
+    @property
     def week_grid(self) -> dt.date:
         """One week-end date of the store; every week-end date is this date plus a multiple of 7 days."""
         for frame in (self.promo_plan(), self.shipments()):
