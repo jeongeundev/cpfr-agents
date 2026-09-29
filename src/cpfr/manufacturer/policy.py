@@ -2,7 +2,8 @@
 
 `decide` judges a request from the own-product UPC set and the plan horizon end alone, so a
 denied request never touches plan or shipment rows. `compute` runs only for allowed requests
-and selects rows; values are exported as stored. The effective as-of week used by the rules
+and selects rows; plan and shipment values are exported as stored, forecast values as computed by
+`cpfr.manufacturer.forecast`. The effective as-of week used by the rules
 is the configured as-of week, or the last shipment week when none is set. Rules are specified
 in docs/business-rules.md.
 """
@@ -18,7 +19,9 @@ SHIPMENT_LAG_DAYS = 7
 
 PROMO_PLAN = "promo_plan_weekly"
 SHIPMENTS = "shipments_weekly"
-REQUESTS = {PROMO_PLAN, SHIPMENTS}
+FORECAST = "forecast_weekly"
+REQUESTS = {PROMO_PLAN, SHIPMENTS, FORECAST}
+HORIZON_REQUESTS = {PROMO_PLAN, FORECAST}
 
 DECISIONS = {"allow", "deny"}
 REASONS = {"ok", "invalid_request", "not_own_product", "beyond_horizon"}
@@ -26,6 +29,7 @@ REASONS = {"ok", "invalid_request", "not_own_product", "beyond_horizon"}
 KEYS = ["upc", "week_end_date"]
 PROMO_COLUMNS = ["feature_share", "display_share", "tpr_share", "avg_discount"]
 SHIPMENT_COLUMNS = ["cases", "units"]
+FORECAST_COLUMNS = ["forecast_units", "baseline_units", "lift", "promo_planned"]
 
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
@@ -76,7 +80,7 @@ def decide(request: str, params: dict, own_upcs: Collection[int], horizon_end: d
         return "deny", "invalid_request"
     if not set(parsed["upcs"]) <= set(own_upcs):
         return "deny", "not_own_product"
-    if request == PROMO_PLAN and any(d and d > horizon_end for d in (parsed["start"], parsed["end"])):
+    if request in HORIZON_REQUESTS and any(d and d > horizon_end for d in (parsed["start"], parsed["end"])):
         return "deny", "beyond_horizon"
     return "allow", "ok"
 
@@ -84,14 +88,16 @@ def decide(request: str, params: dict, own_upcs: Collection[int], horizon_end: d
 def compute(request: str, params: dict, frame: pd.DataFrame, effective_as_of: dt.date) -> pd.DataFrame:
     """Rows to export for an allowed request, sorted by (upc, week_end_date).
 
-    `frame` is the manufacturer's own promo_plan or shipments rows (own UPCs only). Empty or
-    omitted `upcs` means every own product. The promotion plan stops at the horizon end;
+    `frame` is the manufacturer's own promo_plan or shipments rows, or its forecast frame (own
+    UPCs only). Empty or omitted `upcs` means every own product. The promotion plan and the
+    forecast stop at the horizon end, and the forecast has no rows at or before effective_as_of;
     shipments stop at effective_as_of + SHIPMENT_LAG_DAYS, silently clipping longer periods.
     Ownership cannot be rechecked here, so the caller must have run `decide` first.
     """
     parsed = _parse_args(request, params)  # raises for invalid requests
-    if request == PROMO_PLAN:
-        limit, columns = horizon_end(effective_as_of), PROMO_COLUMNS
+    if request in HORIZON_REQUESTS:
+        limit = horizon_end(effective_as_of)
+        columns = PROMO_COLUMNS if request == PROMO_PLAN else FORECAST_COLUMNS
         if any(d and d > limit for d in (parsed["start"], parsed["end"])):
             raise ValueError("compute is only for allowed requests")
     else:
@@ -101,6 +107,8 @@ def compute(request: str, params: dict, frame: pd.DataFrame, effective_as_of: dt
     keep = weeks <= pd.Timestamp(end)
     if parsed["start"]:
         keep &= weeks >= pd.Timestamp(parsed["start"])
+    if request == FORECAST:
+        keep &= weeks > pd.Timestamp(effective_as_of)
     if parsed["upcs"]:
         keep &= frame.upc.isin(parsed["upcs"])
     out = frame.loc[keep, KEYS + columns]

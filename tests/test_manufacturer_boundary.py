@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from cpfr.manufacturer.forecast import PROMO_THRESHOLD
 from test_retailer_boundary import _package_for, check_source
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,7 +22,7 @@ SCAN_DIRS = [
 FORBIDDEN_MODULES = {"cpfr.retailer"} | {f"cpfr.data.{m}" for m in ("inject", "backtest", "owners", "build", "fetch")}
 FORBIDDEN_PATH_PARTS = {"raw", "retailer"}
 FORBIDDEN_PATH_STRINGS = ("data/raw", "data/retailer")
-KNOWN_MODULES = {"store", "tools", "agent", "policy", "audit", "responder", "server"}
+KNOWN_MODULES = {"store", "tools", "agent", "policy", "audit", "responder", "server", "forecast"}
 
 
 def check_manufacturer_source(source: str, package: str) -> list[str]:
@@ -95,3 +96,8 @@ def test_checker_passes_clean_module():
         "    return client, Path(data_dir) / 'manufacturer' / 'products.parquet'\n"
     )
     assert check_manufacturer_source(source, "cpfr.manufacturer") == []
+
+
+def test_promo_threshold_matches_retailer_value():
+    # The retailer side holds the same constant; each side pins it to 0.5 in its own test.
+    assert PROMO_THRESHOLD == 0.5

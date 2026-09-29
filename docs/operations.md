@@ -37,7 +37,7 @@ uv run pytest                        # 4. 확인. 전부 통과해야 한다
 ```bash
 uv run pytest                                # 전체(실데이터·Gemini 키가 있으면 그 테스트도 돈다)
 uv run pytest -m "not realdata and not llm"  # 합성 데이터 테스트만(빠름)
-uv run pytest -m llm                         # 실제 Gemini 테스트만(유통사 단독 + 두 방향 연결). 키가 없으면 모두 skip
+uv run pytest -m llm                         # 실제 Gemini 테스트만(유통사 단독 + 두 방향 연결 + 합의 요청). 키가 없으면 모두 skip
 ```
 
 - `llm` 테스트는 Gemini API 를 실제로 부르므로 요금이 들고, 모델 응답에 따라 결과가 흔들릴 수 있다. 판정은 모델의 답변 문장이 아니라 감사 기록으로 한다.
@@ -131,8 +131,29 @@ uv run adk web agents                # 또는 로컬 웹 화면(브라우저에�
    uv run adk run agents/retailer_planner        # 또는 uv run adk web agents 에서 retailer_planner 선택
    ```
 
-- 제조사 쪽에는 승인 대기가 없다. 13주를 넘는 계획 요청은 바로 거절된다.
+- 제조사 쪽에는 승인 대기가 없다. 13주를 넘는 계획·예측 요청은 바로 거절된다.
 - 제조사 감사 기록은 `data/manufacturer/audit.jsonl` 에 쌓인다.
+
+## 합의 예측 실행
+
+준비: 위 "반대 방향 실행"의 1~2 로 제조사 서버가 떠 있어야 한다(제조사 서버의 응대 모델이 예측·계획 질문에 답하므로 그 터미널에는 Gemini 키가 필요하다). 두 쪽의 `CPFR_AS_OF` 를 같게 둔다. 다르면 `as_of_mismatch` 로 중단된다.
+
+명령어로 한 번 돌린다(터미널 2, 모델을 쓰지 않아 이 터미널에는 Gemini 키가 필요 없다).
+
+```bash
+export CPFR_MANUFACTURER_URL=http://localhost:8002
+export CPFR_MANUFACTURER_TOKEN=<제조사가 발급한 토큰>
+export CPFR_MANUFACTURER_NAME=KELLOGG
+export CPFR_AS_OF=2011-10-05                  # 제조사 서버와 같은 값
+uv run python -m cpfr.retailer.consensus      # 표준 출력에 결과 JSON. 종료 코드 0 완료, 1 중단, 2 설정 오류
+```
+
+또는 유통사 담당자 에이전트(`uv run adk run agents/retailer_planner`, 같은 환경 변수 + Gemini 키)에게 "합의 예측을 돌려 줘"라고 하면 `run_consensus` 도구가 같은 절차를 돈다. 확인 단계 없이 바로 제조사에 보낸다.
+
+- 결과: 유통사 `data/retailer/consensus/<run_id>.json`, 제조사 `data/manufacturer/consensus/<run_id>.json`. 두 파일의 칸 숫자가 같다. 실행마다 새 파일이다.
+- 감사: 유통사 `audit.jsonl` 에 `consensus_push` 한 줄, 제조사 `audit.jsonl` 에 `forecast_weekly`(flagged 칸이 있으면 `promo_plan_weekly` 도)와 `consensus_receive` 한 줄.
+- 출력의 `delivered` 가 false 면 유통사 기록은 남았지만 제조사가 받았다고 확인하지 않은 것이다(서버가 꺼졌거나, 토큰이 틀렸거나, 거부). 다시 보내는 수단은 없고 새로 실행해야 한다.
+- 중단(`aborted`)이면 어느 쪽에도 기록이 없다. `reason` 으로 원인을 본다: `manufacturer_failed`(제조사 모델이 도구를 안 불렀거나 통신 실패), `as_of_mismatch`, `manufacturer_denied`, `recipient_mismatch`(주소·토큰·제조사 이름이 서로 다른 상대를 가리킴), `incomplete_forecast`(어느 쪽이든 최근 13주에 데이터가 없는 상품).
 
 ## 환경 변수
 
@@ -140,16 +161,16 @@ uv run adk web agents                # 또는 로컬 웹 화면(브라우저에�
 |---|---|---|
 | `GOOGLE_API_KEY` (또는 `GEMINI_API_KEY`) | 에이전트 실행·`llm` 테스트 | Gemini API 키. 둘 다 있으면 `GOOGLE_API_KEY` 가 쓰인다 |
 | `CPFR_REQUESTER` | 유통사 직접 실행 | 요청 제조사 이름. `products.manufacturer` 값과 정확히 같아야 한다(예: `KELLOGG`). 없는 이름이면 모든 요청이 거부된다 |
-| `CPFR_AS_OF` | 아니오 | 마지막으로 볼 주(`YYYY-MM-DD`, 포함). 없으면 전체 156주. 규칙(계획 13주, 출고 범위, 질문 날짜 제한, 행 걸러냄)은 데이터 마지막 주를 기준 주로 쓴다 |
+| `CPFR_AS_OF` | 아니오 | 마지막으로 볼 주(`YYYY-MM-DD`, 포함). 없으면 전체 156주. 규칙(계획 13주, 출고 범위, 질문 날짜 제한, 행 걸러냄, 합의 예측 13주)은 데이터 마지막 주를 기준 주로 쓴다 |
 | `CPFR_DATA_DIR` | 아니오 | data 루트. 기본 `data` |
 | `CPFR_MODEL` | 아니오 | Gemini 모델 이름. 기본 `gemini-2.5-flash` |
 | `CPFR_PARTNER_TOKENS` | 아니오(두 서버) | 토큰 파일 경로. 유통사 서버 기본 `<CPFR_DATA_DIR>/retailer/partners.json`(파일이 없거나 비면 안 뜸), 제조사 서버 기본 `<CPFR_DATA_DIR>/manufacturer/partners.json`(항목이 정확히 하나가 아니면 안 뜸) |
 | `CPFR_HOST`, `CPFR_PORT` | 아니오(두 서버) | 기본 `localhost`, 유통사 `8001`·제조사 `8002` |
 | `CPFR_RETAILER_URL` | 제조사 에이전트 | 유통사 서버 주소(예: `http://localhost:8001`) |
 | `CPFR_RETAILER_TOKEN` | 제조사 에이전트 | 유통사가 발급한 토큰 |
-| `CPFR_MANUFACTURER_URL` | 유통사 담당자 에이전트 | 제조사 서버 주소(예: `http://localhost:8002`) |
-| `CPFR_MANUFACTURER_TOKEN` | 유통사 담당자 에이전트 | 제조사가 발급한 토큰 |
-| `CPFR_MANUFACTURER_NAME` | 유통사 담당자 에이전트 | 물어볼 제조사 이름(`products.manufacturer` 값, 예: `KELLOGG`). 이 제조사 상품의 UPC 만 보낼 수 있다 |
+| `CPFR_MANUFACTURER_URL` | 유통사 담당자 에이전트·합의 명령어 | 제조사 서버 주소(예: `http://localhost:8002`) |
+| `CPFR_MANUFACTURER_TOKEN` | 유통사 담당자 에이전트·합의 명령어 | 제조사가 발급한 토큰 |
+| `CPFR_MANUFACTURER_NAME` | 유통사 담당자 에이전트·합의 명령어 | 물어볼 제조사 이름(`products.manufacturer` 값, 예: `KELLOGG`). 이 제조사 상품의 UPC 만 보낼 수 있다 |
 
 `CPFR_AS_OF`, `CPFR_DATA_DIR`, `CPFR_MODEL` 은 모든 서버·에이전트가 같은 이름으로 읽는다. `CPFR_REQUESTER` 는 직접 실행(`adk run agents/retailer`)에서만 쓴다.
 

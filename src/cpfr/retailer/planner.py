@@ -13,6 +13,10 @@ horizon are dropped. The manufacturer's words (status message, error text) are n
 
 The data dir, as-of week, manufacturer URL, token and name are bound when the tools are built;
 the LLM never sees them as tool arguments.
+
+`run_consensus` runs the retailer-initiated consensus procedure of `cpfr.retailer.consensus`
+through the same bound client: its questions go through `ask_manufacturer`, and the one
+consensus message is the only exception to the template-only rule (one data part, no text).
 """
 
 import datetime as dt
@@ -27,12 +31,13 @@ import httpx
 import numpy as np
 import pandas as pd
 from a2a.client import ClientCallContext, ClientConfig, ClientFactory
-from a2a.helpers.proto_helpers import get_data_parts
+from a2a.helpers.proto_helpers import get_data_parts, new_data_part
 from a2a.types import a2a_pb2 as pb
 from a2a.utils.constants import PROTOCOL_VERSION_1_0, TransportProtocol
 from google.adk.agents import LlmAgent
 from google.adk.models.base_llm import BaseLlm
 
+from cpfr.retailer import consensus
 from cpfr.retailer.agent import DEFAULT_MODEL
 from cpfr.retailer.store import RetailerStore, connect_readonly
 
@@ -51,10 +56,13 @@ DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 ROW_KEYS = {
     "promo_plan_weekly": ("upc", "week_end_date", "feature_share", "display_share", "tpr_share", "avg_discount"),
     "shipments_weekly": ("upc", "week_end_date", "cases", "units"),
+    "forecast_weekly": ("upc", "week_end_date", "forecast_units", "baseline_units", "lift", "promo_planned"),
 }
 REQUESTS = tuple(ROW_KEYS)
 # Rows later than the effective as-of week plus this many days are dropped.
-HORIZON_DAYS = {"shipments_weekly": 7, "promo_plan_weekly": 91}
+HORIZON_DAYS = {"shipments_weekly": 7, "promo_plan_weekly": 91, "forecast_weekly": 91}
+# forecast_weekly values must be finite numbers (never null); promo_planned must be a bool.
+FORECAST_NUMBERS = ("forecast_units", "baseline_units", "lift")
 DECISIONS = ("allow", "deny")
 REASONS = ("ok", "invalid_request", "not_own_product", "beyond_horizon")
 PRODUCT_COLUMNS = ["upc", "description", "manufacturer", "category", "sub_category", "product_size"]
@@ -69,8 +77,8 @@ You are an internal assistant for the demand planners of a grocery retailer, in 
 - chain_weekly_sales returns the retailer's own chain-wide weekly units and spend for the UPCs
   you give. It needs at least one UPC.
 - ask_manufacturer sends one fixed-form question to the manufacturer: the request code
-  promo_plan_weekly (the manufacturer's promotion plan) or shipments_weekly (its shipments to
-  the retailer), optional UPCs of that manufacturer's own products, and optional start and end
+  promo_plan_weekly (the manufacturer's promotion plan), shipments_weekly (its shipments to
+  the retailer) or forecast_weekly (its weekly demand forecast), optional UPCs of that manufacturer's own products, and optional start and end
   week-ending dates in YYYY-MM-DD form. Omitted UPCs mean all of its products. You cannot send
   any other words, and you cannot ask about other brands' products.
 - Take manufacturer data only from results. For each result report its decision and reason;
@@ -79,6 +87,14 @@ You are an internal assistant for the demand planners of a grocery retailer, in 
   and do not retry blindly.
 - If as_of_mismatch is true, warn that the manufacturer uses a different as-of week. If
   dropped_rows is above zero, say that rows beyond the planning horizon were removed.
+- run_consensus runs the whole consensus forecast with the manufacturer at once: both
+  forecasts, the promotion plan check for cells that differ a lot, the consensus numbers, the
+  message to the manufacturer and the saved record. Say only the consensus numbers the tool
+  computed; never compute or adjust them yourself. Explain each cell with its source: for a
+  flagged cell where the manufacturer plans a promotion the manufacturer's number was chosen
+  (manufacturer), for a flagged cell without one the retailer's number was chosen (retailer),
+  and otherwise the two were averaged (average). If status is aborted, report the reason. If
+  delivered is false, say the result was saved but the manufacturer did not confirm receipt.
 """
 
 
@@ -136,6 +152,10 @@ def _is_number(value) -> bool:
     return value is None or (type(value) in (int, float) and not (type(value) is float and math.isnan(value)))
 
 
+def _is_finite(value) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
+
+
 def _reply(status: str, reason: str | None = None, **fields) -> dict:
     out = {
         "status": status,
@@ -185,8 +205,10 @@ def _clean_result(result) -> dict:
             raise _Malformed("row lacks contract keys")
         if not _is_int(row["upc"]) or _date(row["week_end_date"]) is None:
             raise _Malformed("row upc or week_end_date is malformed")
-        values = [row[k] for k in ROW_KEYS[request][2:]]
-        if not all(_is_number(v) for v in values):
+        if request == "forecast_weekly":
+            if not all(_is_finite(row[k]) for k in FORECAST_NUMBERS) or type(row["promo_planned"]) is not bool:
+                raise _Malformed("forecast row value is malformed")
+        elif not all(_is_number(row[k]) for k in ROW_KEYS[request][2:]):
             raise _Malformed("row value is not a number")
         clean_rows.append({k: row[k] for k in ROW_KEYS[request]})
     return {
@@ -235,7 +257,7 @@ def build_tools(
     as_of: dt.date | str | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> list[Callable]:
-    """The three planner tools. Raises ValueError if `manufacturer_name` has no products.
+    """The four planner tools. Raises ValueError if `manufacturer_name` has no products.
 
     `http_client` is injectable (tests); otherwise one client is opened per call.
     """
@@ -351,14 +373,23 @@ def build_tools(
             dropped_rows=dropped,
         )
 
-    async def _send(text: str, http: httpx.AsyncClient) -> dict:
-        client = ClientFactory(ClientConfig(streaming=False, httpx_client=http)).create(card)
-        message = pb.Message(message_id=str(uuid.uuid4()), role=pb.Role.ROLE_USER, parts=[pb.Part(text=text)])
-        async for response in client.send_message(pb.SendMessageRequest(message=message), context=auth):
-            if response.HasField("task"):
-                return _read_task(response.task)
-            return _reply("failed", "manufacturer replied without a task")
-        return _reply("failed", "manufacturer sent no reply")
+    async def _exchange(part: pb.Part):
+        """Send one blocking message with the single `part`; the first response, else None.
+
+        Transport errors, 401 and JSON-RPC errors propagate.
+        """
+
+        async def exchange(http: httpx.AsyncClient):
+            client = ClientFactory(ClientConfig(streaming=False, httpx_client=http)).create(card)
+            message = pb.Message(message_id=str(uuid.uuid4()), role=pb.Role.ROLE_USER, parts=[part])
+            async for response in client.send_message(pb.SendMessageRequest(message=message), context=auth):
+                return response
+            return None
+
+        if http_client is not None:
+            return await exchange(http_client)
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as owned:
+            return await exchange(owned)
 
     async def ask_manufacturer(
         request: str,
@@ -369,8 +400,9 @@ def build_tools(
         """Ask the manufacturer a fixed-form question; waits until it answers.
 
         Args:
-            request: promo_plan_weekly (its weekly promotion plan) or shipments_weekly (its weekly
-                shipments to the retailer).
+            request: promo_plan_weekly (its weekly promotion plan), shipments_weekly (its weekly
+                shipments to the retailer) or forecast_weekly (its weekly demand forecast for the
+                13 weeks after its as-of week).
             upcs: UPCs of the manufacturer's own products; omitted or empty means all of them.
             start: First week-ending date, YYYY-MM-DD, inclusive. Future weeks are allowed.
             end: Last week-ending date, YYYY-MM-DD, inclusive. Future weeks are allowed.
@@ -383,14 +415,39 @@ def build_tools(
         if text is None:
             return _reply("invalid", reason)
         try:
-            if http_client is not None:
-                return await _send(text, http_client)
-            async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as owned:
-                return await _send(text, owned)
+            response = await _exchange(pb.Part(text=text))
+            if response is None:
+                return _reply("failed", "manufacturer sent no reply")
+            if not response.HasField("task"):
+                return _reply("failed", "manufacturer replied without a task")
+            return _read_task(response.task)
         except Exception as exc:  # transport errors, 401, JSON-RPC errors
             return _reply("failed", _error_reason(exc))
 
-    return [list_products, chain_weekly_sales, ask_manufacturer]
+    async def _push(payload: dict) -> pb.Task | None:
+        """Send the consensus message as one data part with no text."""
+        response = await _exchange(new_data_part(payload))
+        return response.task if response is not None and response.HasField("task") else None
+
+    async def run_consensus() -> dict:
+        """Run the consensus forecast with the manufacturer now: compute, ask, combine, send, save.
+
+        Returns:
+            status (completed or aborted), reason, run_id, as_of, delivered, flagged_cells and
+            cells: one dict per UPC and week with upc, week_end_date, retailer_forecast,
+            manufacturer_forecast, rel_diff, flagged, consensus and source.
+        """
+        return await consensus.run(
+            data_dir=data_dir,
+            manufacturer_name=manufacturer_name,
+            own_upcs=own_upcs,
+            configured=configured,
+            effective=effective,
+            ask=ask_manufacturer,
+            push=_push,
+        )
+
+    return [list_products, chain_weekly_sales, ask_manufacturer, run_consensus]
 
 
 def build_planner_agent(

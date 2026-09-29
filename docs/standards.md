@@ -11,6 +11,9 @@
 - 요청 도구는 감사 기록을 쓴 뒤에만 결과를 돌려준다. 기록 실패를 잡아서 삼키지 않는다.
 - 제조사 코드(`src/cpfr/manufacturer/`, `agents/manufacturer/`)는 `cpfr.retailer` 와 `cpfr.data.inject`·`backtest`·`owners`·`build`·`fetch` 를 import 하지 않고, `data/retailer`·`data/raw` 경로를 만들지 않는다. `tests/test_manufacturer_boundary.py` 가 검사한다. 영어 문장 속 "retailer" 단어는 괜찮고, 경로 조각·경로 문자열만 걸린다.
 - 조직 간 메시지: 유통사 서버는 요청 메시지의 텍스트 조각만 모델에 넘기고, 요청자는 토큰으로만 정한다. 제조사 서버도 같고, 토큰 항목은 정확히 하나다. 담당자 에이전트(제조사 → 유통사 `ask_retailer`, 유통사 → 제조사 `ask_manufacturer`)가 상대에게 보내는 텍스트는 코드가 검사한 인자를 채운 문장 틀뿐이다. 모델이 쓴 자유 문장을 보내는 도구나 원격 하위 에이전트(ADK `RemoteA2aAgent`)를 쓰지 않는다. 상대 조직 요청에 답하는 응대 에이전트에게 원시 데이터 도구를 주지 않는다.
+- 문장 틀 규칙의 예외는 합의 메시지(`kind` 가 `cpfr.consensus.v1` 인 데이터 조각 하나, `cpfr.retailer.consensus` 만 보냄) 하나다. 제조사 서버는 이 조각을 모델에 넘기지 않는다. 새 예외를 추가하지 않는다.
+- 유통사 응대 쪽 모듈(`src/cpfr/retailer/` 의 `server`, `tools`, `agent`, `policy`, `store`, `audit`, `approvals`)과 `agents/retailer/` 의 소스에는 `consensus` 글자가 없어야 한다(주석·docstring 포함). `tests/test_retailer_boundary.py` 가 검사한다. 합의 기록 폴더에 쓰는 코드는 `cpfr.retailer.consensus`(유통사)와 `cpfr.manufacturer.server`(제조사)뿐이다.
+- 두 조직의 예측 모듈은 서로 import 하지 않는다. 같은 값이어야 하는 판촉 문턱은 각자 상수로 두고, 두 경계 검사가 값을 확인한다. 합의 숫자와 `source` 는 결정론적 함수가 내고 LLM 출력에 의존하지 않는다.
 - A2A 테스트는 실제 포트를 열지 않고 `httpx.ASGITransport` 로 서버 앱을 붙인다. 키 없는 테스트의 모델은 `tests/fakes.py` 의 `ScriptedLlm` 을 쓴다.
 - 시스템 지시문에 데이터 값(상품명, UPC, 판매 수치)을 넣지 않는다.
 
