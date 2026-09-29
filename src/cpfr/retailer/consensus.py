@@ -29,7 +29,7 @@ from a2a.helpers.proto_helpers import get_data_parts
 from a2a.types import a2a_pb2 as pb
 
 from cpfr.retailer import audit, policy
-from cpfr.retailer.forecast import HORIZON_WEEKS, PROMO_THRESHOLD, forecast
+from cpfr.retailer.forecast import HORIZON_WEEKS, PROMO_THRESHOLD, SHARES, forecast
 from cpfr.retailer.store import RetailerStore
 
 DIFF_THRESHOLD = 0.2
@@ -38,7 +38,6 @@ RECEIPT_ARTIFACT = "consensus_receipt"
 AUDIT_REQUEST = "consensus_push"
 FORECAST_REQUEST = "forecast_weekly"
 PLAN_REQUEST = "promo_plan_weekly"
-PLAN_SHARES = ("feature_share", "display_share", "tpr_share")
 PARAMS = {"diff_threshold": DIFF_THRESHOLD, "promo_threshold": PROMO_THRESHOLD}
 REQUIRED_ENV = ("CPFR_MANUFACTURER_URL", "CPFR_MANUFACTURER_TOKEN", "CPFR_MANUFACTURER_NAME")
 
@@ -57,7 +56,7 @@ def rel_diff(r: float, m: float) -> float:
 
 def is_promo(plan_row: dict) -> bool:
     """A plan row is a meaningful promotion week when its largest share is >= PROMO_THRESHOLD."""
-    shares = [plan_row[k] for k in PLAN_SHARES if plan_row.get(k) is not None]
+    shares = [plan_row[k] for k in SHARES if plan_row.get(k) is not None]
     return bool(shares) and max(shares) >= PROMO_THRESHOLD
 
 

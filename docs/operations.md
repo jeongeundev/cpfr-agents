@@ -131,7 +131,7 @@ uv run adk web agents                # 또는 로컬 웹 화면(브라우저에�
    uv run adk run agents/retailer_planner        # 또는 uv run adk web agents 에서 retailer_planner 선택
    ```
 
-- 제조사 쪽에는 승인 대기가 없다. 13주를 넘는 계획 요청은 바로 거절된다.
+- 제조사 쪽에는 승인 대기가 없다. 13주를 넘는 계획·예측 요청은 바로 거절된다.
 - 제조사 감사 기록은 `data/manufacturer/audit.jsonl` 에 쌓인다.
 
 ## 합의 예측 실행

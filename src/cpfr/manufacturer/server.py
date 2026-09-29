@@ -20,8 +20,8 @@ Layers, outermost first:
   model; a message without text fails without running the model. There is no waiting state:
   every task ends completed or failed, and a message to a finished task is an error.
 
-Every response carries one `policy_results` artifact holding the configured as-of week and
-every request-tool result of the task.
+Every response to a message without a consensus part carries one `policy_results` artifact
+holding the configured as-of week and every request-tool result of the task.
 
 Consensus receive path: a message whose only part is a `cpfr.consensus.v1` data part never
 reaches the model. Code checks it (format, own products, as-of week, cell set, the manufacturer
@@ -348,7 +348,7 @@ def _readable_cells(msg) -> tuple[dict, int]:
             upcs.add(_count(cell.get("upc")))
         with contextlib.suppress(ValueError, TypeError):
             weeks.add(_day(cell.get("week_end_date")))
-    params = {"upcs": sorted(upcs), "start": min(weeks, default=None), "end": max(weeks, default=None)}
+    params = {"upcs": sorted(upcs) or None, "start": min(weeks, default=None), "end": max(weeks, default=None)}
     return params, len(cells) if parsed else 0
 
 

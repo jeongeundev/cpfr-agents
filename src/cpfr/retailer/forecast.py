@@ -16,7 +16,7 @@ WINDOW_WEEKS = 13
 HORIZON_WEEKS = 13
 
 COLUMNS = ["upc", "week_end_date", "retailer_forecast"]
-_SHARES = ["feature_share", "display_share", "tpr_share"]
+SHARES = ["feature_share", "display_share", "tpr_share"]
 
 
 def forecast(
@@ -42,7 +42,7 @@ def forecast(
     out, evidence = [], []
     for upc, rows in sorted(window.groupby("upc"), key=lambda item: item[0]):
         rows = rows.sort_values("week_end_date", kind="stable")
-        promo = rows[_SHARES].max(axis=1) >= PROMO_THRESHOLD
+        promo = rows[SHARES].max(axis=1) >= PROMO_THRESHOLD
         used = rows if promo.all() else rows[~promo]
         baseline = float(used.units.median())
         out += [{"upc": int(upc), "week_end_date": w, "retailer_forecast": baseline} for w in horizon]

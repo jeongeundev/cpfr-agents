@@ -373,17 +373,17 @@ def build_tools(
             dropped_rows=dropped,
         )
 
-    async def _exchange(part: pb.Part) -> pb.Task | None:
-        """Send one blocking message with the single `part`; the task it returns, else None.
+    async def _exchange(part: pb.Part):
+        """Send one blocking message with the single `part`; the first response, else None.
 
         Transport errors, 401 and JSON-RPC errors propagate.
         """
 
-        async def exchange(http: httpx.AsyncClient) -> pb.Task | None:
+        async def exchange(http: httpx.AsyncClient):
             client = ClientFactory(ClientConfig(streaming=False, httpx_client=http)).create(card)
             message = pb.Message(message_id=str(uuid.uuid4()), role=pb.Role.ROLE_USER, parts=[part])
             async for response in client.send_message(pb.SendMessageRequest(message=message), context=auth):
-                return response.task if response.HasField("task") else None
+                return response
             return None
 
         if http_client is not None:
@@ -415,16 +415,19 @@ def build_tools(
         if text is None:
             return _reply("invalid", reason)
         try:
-            task = await _exchange(pb.Part(text=text))
+            response = await _exchange(pb.Part(text=text))
+            if response is None:
+                return _reply("failed", "manufacturer sent no reply")
+            if not response.HasField("task"):
+                return _reply("failed", "manufacturer replied without a task")
+            return _read_task(response.task)
         except Exception as exc:  # transport errors, 401, JSON-RPC errors
             return _reply("failed", _error_reason(exc))
-        if task is None:
-            return _reply("failed", "manufacturer replied without a task")
-        return _read_task(task)
 
     async def _push(payload: dict) -> pb.Task | None:
         """Send the consensus message as one data part with no text."""
-        return await _exchange(new_data_part(payload))
+        response = await _exchange(new_data_part(payload))
+        return response.task if response is not None and response.HasField("task") else None
 
     async def run_consensus() -> dict:
         """Run the consensus forecast with the manufacturer now: compute, ask, combine, send, save.

@@ -20,14 +20,14 @@
 | 제조사 반출 정책·감사(`cpfr.manufacturer.policy`, `audit`) | 구현, 검증됨 | 합성 테스트 37개(판정 순서, 계획·예측 13주 범위 경계, 출고 +7일, 유효 기준 주, 감사 필드 집합) |
 | 제조사 예측(`cpfr.manufacturer.forecast`) | 구현, 검증됨 | 합성 테스트 19개(출고 한 주 정렬, 기준선·판촉 배수 손 계산, 배수 1 경우, 문턱 0.5 경계, 기준 주 + 7일 뒤 출고 미사용) |
 | 제조사 응대 에이전트(`cpfr.manufacturer.responder`) | 구현, 모델 없이 검증됨 | 합성 테스트 35개(거절 시 조회 없음, 감사 실패, 도구 이름 집합 넷, 지시문, 작업별 결과, 요청 기간과 무관한 예측 값) |
-| 제조사 A2A 서버(`cpfr.manufacturer.server`) | 구현, 모델 없이 검증됨 | 가짜 모델 테스트 38개(단일 토큰, 401 + 감사, 텍스트 거름, 결과 표, 인자 정규화) + 합의 수신 56개(`test_manufacturer_consensus_receive.py`: 검사 단계별 거부와 감사 줄, 저장, 중복 실행, 섞인 조각·후속 메시지 거부, 모델 미호출) |
+| 제조사 A2A 서버(`cpfr.manufacturer.server`) | 구현, 모델 없이 검증됨 | 가짜 모델 테스트 38개(단일 토큰, 401 + 감사, 텍스트 거름, 결과 표, 인자 정규화) + 합의 수신 57개(`test_manufacturer_consensus_receive.py`: 검사 단계별 거부와 감사 줄, 저장, 중복 실행, 섞인 조각·후속 메시지 거부, 모델 미호출) |
 | 유통사 담당자 에이전트(`cpfr.retailer.planner`) | 구현, 모델 없이 검증됨 | 합성 테스트 77개(경쟁사 UPC 차단, 작업 번호 UUID 검사, 문장 틀, 제조사 문장 버림, 결과 표 재검사, 기준 주 걸러냄, `forecast_weekly` 재검사, `run_consensus`). `adk run agents/retailer_planner` 는 키가 없어 대화 확인 안 함 |
 | 유통사 예측(`cpfr.retailer.forecast`) | 구현, 검증됨 | 합성 테스트 15개(손 계산 기준선, 대체값, 가린 칸·창 밖·기준 주 뒤 행 미사용, 근거 주 목록, 실제 ① 결과 컬럼) |
 | 합의 절차·명령어(`cpfr.retailer.consensus`) | 구현, 검증됨 | 합성 테스트 59개(규칙 경계, 가짜 제조사 서버로 중단 이유 전부, 계획 질문 생략, 전달 실패, 감사 실패, 저장·메시지 키 집합, 종료 코드 0/1/2) |
 | 조직 간 전체 흐름 | 구현, 모델 없이 검증됨 | 가짜 모델 두 개로 프로세스 안 연결: 제조사 → 유통사 8개(`test_a2a_flow.py`), 유통사 → 제조사 10개(`test_a2a_reverse_flow.py`, 13주 거절·잘못된 토큰·경쟁사 UPC·기준 주 불일치 포함). 실제 Gemini 연결 테스트 7개(`test_a2a_llm.py` 4, `test_a2a_reverse_llm.py` 3)는 키가 없어 돌지 않았다 |
 | 합의 예측 전체 흐름 | 구현, 모델 없이 검증됨 | 가짜 모델로 두 조직 프로세스 안 연결 4개(`test_a2a_consensus_flow.py`: 세 `source` 모두, 양쪽 기록 칸 일치, 양쪽 감사 줄, 중단 시 흔적 없음, flagged 없으면 계획 질문 없음) + 실데이터 2개(`test_consensus_realdata.py`, 백테스트 기준 주 2011-10-05 로 두 예측이 3개 × 13주를 모두 내고 전체 흐름 완료). 실제 Gemini 테스트 1개(`test_a2a_consensus_llm.py`)는 키가 없어 돌지 않았다 |
 
-`uv run pytest`: 821개 통과, `llm` 13개 skip(2026-09-29, 실데이터 있음, Gemini 키 없음).
+`uv run pytest`: 822개 통과, `llm` 13개 skip(2026-09-29, 실데이터 있음, Gemini 키 없음).
 
 ## 남은 일 (순서대로)
 

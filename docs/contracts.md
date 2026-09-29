@@ -158,7 +158,7 @@
 - `compute(request, params, frame, effective_as_of) -> DataFrame`: `allow` 가 아닌 요청이면 `ValueError`(소유 UPC 는 다시 보지 않으므로 호출 쪽이 `decide` 를 먼저 부르고 자사 행만 넘긴다). 출고 `+7일`, 계획·예측 범위 끝(`end` 생략 시) 적용, 예측은 `effective_as_of` 이하 주 제외, `(upc, week_end_date)` 정렬. `frame` 은 계획·출고 행(값 그대로) 또는 예측 프레임.
 - 상수 `HORIZON_DAYS = 91`, `SHIPMENT_LAG_DAYS = 7`, `horizon_end(effective_as_of)`. 요청 코드 `PROMO_PLAN = "promo_plan_weekly"`, `SHIPMENTS = "shipments_weekly"`, `FORECAST = "forecast_weekly"`.
 
-**예측 — `cpfr.manufacturer.forecast.forecast(shipments, promo_plan, upcs, effective_as_of) -> DataFrame`.** 순수 함수, 디스크를 읽지 않는다. 컬럼 `upc, week_end_date, forecast_units, baseline_units, lift, promo_planned`, 예측이 있는 UPC 마다 13주(유효 기준 주 + 7일 × 1…13), `(upc, week_end_date)` 정렬. 판매 주가 유효 기준 주 이하인 출고만 쓴다(넘겨도 무시). 상수 `PROMO_THRESHOLD = 0.5`, `WINDOW_WEEKS = 13`, `HORIZON_WEEKS = 13`. 계산 규칙은 business-rules 의 합의 예측 절.
+**예측 — `cpfr.manufacturer.forecast.forecast(shipments, promo_plan, upcs, effective_as_of) -> DataFrame`.** 순수 함수, 디스크를 읽지 않는다. 컬럼 `upc, week_end_date, forecast_units, baseline_units, lift, promo_planned`, 예측이 있는 UPC 마다 13주(유효 기준 주 + 7일 × 1…13), `(upc, week_end_date)` 정렬. 판매 주가 유효 기준 주 이하인 출고만 쓴다(넘겨도 무시). 상수 `PROMO_THRESHOLD = 0.5`, `WINDOW_WEEKS = 13`, `HORIZON_WEEKS = 13`. 판매 대리값은 출고 주 − 7일의 판매로 보고, 기준선은 최근 13주 비판촉 주 중앙값(없으면 전체 중앙값), 판촉 배수는 기준 주 이하 모든 판촉 주의 대리값 ÷ 기준선 중앙값(없거나 기준선 0 이면 1), 계획된 판촉 주만 기준선 × 배수다.
 
 ## 제조사 응대 에이전트 — `cpfr.manufacturer.responder`
 
@@ -186,7 +186,7 @@
 | `decision`, `reason` | 반환과 같음. 인증 실패는 `deny`/`unauthenticated`. 합의 수신은 `allow`/`ok` 또는 `deny`/(`invalid_request` · `not_own_product` · `as_of_mismatch` · `forecast_mismatch` · `duplicate_run`) |
 | `rows` | 반환 행 수. 합의 수신은 메시지 형식을 읽을 수 있으면 칸 수, 아니면 0 |
 
-합의 수신 줄의 `params` 는 `{upcs: 칸 UPC 오름차순(중복 없음), start: 첫 예측 주, end: 마지막 예측 주}` 다. 형식 거부로 칸을 다 읽지 못하면 읽을 수 있는 만큼만 적고(읽은 UPC 가 없으면 `[]`), `cells` 가 목록이 아니면 셋 다 null 이다. 숫자 값과 실행 번호는 적지 않는다.
+합의 수신 줄의 `params` 는 `{upcs: 칸 UPC 오름차순(중복 없음), start: 첫 예측 주, end: 마지막 예측 주}` 다. 형식 거부로 칸을 다 읽지 못하면 읽을 수 있는 만큼만 적고, 읽은 값이 없는 칸은 null 이다(`cells` 가 목록이 아니면 셋 다 null). 숫자 값과 실행 번호는 적지 않는다.
 
 `manufacturer/` 디렉터리가 없으면 만들지 않고 실패한다.
 
@@ -199,7 +199,7 @@
 - 그 밖의 호출: `POST /`, `Authorization: Bearer <토큰>`, `A2A-Version: 1.0`. 토큰이 없거나 틀리면 HTTP 401.
 - 합의 조각(`kind` 가 `cpfr.consensus.v1` 인 데이터 조각)이 없는 메시지는 텍스트 조각만 모델로 간다(다른 조각은 버림). 텍스트가 없으면 모델 없이 실패. 합의 조각이 있으면 아래 합의 수신 경로로 간다. 확장 요청 헤더는 무시. 스트리밍·구독·푸시 알림·확장 카드·v0.3 호환은 꺼져 있다.
 - 작업 상태: 완료(completed) 또는 실패(failed). 대기 상태가 없다. 끝난 작업에 보내면 오류, 취소는 받지 않는다.
-- 응답 작업에는 `policy_results` artifact 가 항상 하나 있다. 데이터 조각 하나:
+- 합의 조각이 없는 메시지의 응답 작업에는 `policy_results` artifact 가 항상 하나 있다. 데이터 조각 하나:
 
 ```json
 {"as_of": "YYYY-MM-DD | null",
@@ -248,7 +248,7 @@
 ```
 
 - `completed` 는 항상 `reason = ok`(전달 실패여도, `delivered = false` 로 드러남). `aborted` 면 `run_id`·`delivered` null, `flagged_cells` 0, `cells` 빈 목록. `as_of` 는 설정한 기준 주(없으면 null). `cells` 는 `(upc, week_end_date)` 순. 제조사 문장은 없다.
-- 중단 이유의 조건과 순서는 business-rules 의 합의 예측 절. 중단이면 어느 쪽에도 기록·감사 줄이 없다.
+- 중단 검사 순서: 유통사 예측 없는 상품 `incomplete_forecast` → 제조사 예측 질문의 작업 실패·결과 개수·요청 코드 `manufacturer_failed` → `as_of_mismatch` → 판정 거부 `manufacturer_denied` → 제조사 상품 밖 UPC `recipient_mismatch` → (상품 × 13주) 칸이 정확하지 않음 `incomplete_forecast` → (flagged 칸이 있을 때) 계획 질문의 같은 세 검사와 물은 UPC 밖 행 `recipient_mismatch`. 중단이면 어느 쪽에도 기록·감사 줄이 없다.
 
 **합의 메시지(유통사 → 제조사).** `SendMessage` 하나, 조각은 텍스트 없는 데이터 조각 하나. 헤더는 다른 호출과 같다(`Authorization: Bearer`, `A2A-Version: 1.0`).
 

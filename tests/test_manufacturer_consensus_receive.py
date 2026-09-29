@@ -252,6 +252,14 @@ def test_cells_not_a_list_audit_nulls(app, model, data_dir):
     assert line["params"] == {"upcs": None, "start": None, "end": None}
 
 
+def test_no_readable_cell_audits_nulls(app, model, data_dir):
+    msg = _message(data_dir)
+    msg["cells"] = [{"upc": "x", "week_end_date": None}]
+    line = _denied(app, model, data_dir, msg, "invalid_request")
+    assert line["params"] == {"upcs": None, "start": None, "end": None}
+    assert line["rows"] == 0
+
+
 # --- ownership, as-of, cell set, forecast, duplicate --------------------------------------
 
 

@@ -49,7 +49,7 @@ cpfr-agents/
 - 조직 저장소에 테이블·컬럼을 추가하거나 파생 규칙을 바꿀 때: `docs/business-rules.md` 의 소유 경계와 shipments 누수 설명, `docs/engineering-notes.md` 의 체크리스트.
 - 에이전트나 조직 간 통신을 만들 때: `docs/security.md` 의 접근 규칙 표와 현재 미구현 목록, `docs/tracking/decisions/0003-deterministic-export-policy.md`, 결정 0005, `src/cpfr/retailer/AGENTS.md`·`src/cpfr/manufacturer/AGENTS.md` 의 경계, `docs/engineering-notes.md` 의 ADK A2A 기본값 항목.
 - 제조사 반출 정책이나 응대 도구를 바꿀 때: `docs/business-rules.md` 의 "제조사 반출 정책"(이 유통사 한 곳에만 답하는 이유, 13주 범위)과 "유효 기준 주", 결정 0006.
-- 합의 예측(예측 모델, 규칙, 메시지·영수증, 기록)을 바꿀 때: `docs/business-rules.md` 의 "합의 예측", `docs/security.md` 의 문장 틀 예외·받는 쪽 확인·유통사 기록 항목, 결정 0007, `docs/engineering-notes.md` 의 체크리스트 5번.
+- 합의 예측(예측 모델, 규칙, 메시지·영수증, 기록)을 바꿀 때: `docs/business-rules.md` 의 "합의 예측", `docs/security.md` 의 문장 틀 예외·받는 쪽 확인·유통사 기록 항목, 결정 0007, `docs/engineering-notes.md` 의 "조직 간 도구나 A2A 처리를 바꿀 때" 체크리스트(합의 메시지·영수증 모양 항목).
 - 유통사 반출 정책이나 요청 도구를 바꿀 때: `docs/business-rules.md` 의 "유통사 반출 정책"(특히 짝 가림과 묶음 기준이 하나뿐인 이유), `docs/engineering-notes.md` 의 유통사 에이전트 체크리스트, 결정 0004.
 - 평가·주입 코드를 쓸 때: `docs/business-rules.md` 의 평가 절, `docs/engineering-notes.md` 의 "주입 결과로 조직 저장소를 다시 만들면" 항목.
 - 라이브러리 API(에이전트 프레임워크, A2A SDK 등)를 쓸 때: 설치된 버전의 소스나 공식 문서로 먼저 확인한다.
