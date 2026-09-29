@@ -16,13 +16,14 @@ from cpfr.manufacturer import audit, responder
 from cpfr.manufacturer.store import ManufacturerStore
 from fakes import ScriptedLlm, call
 
-TOOL_NAMES = ["list_own_products", "promo_plan_weekly", "shipments_weekly"]
+TOOL_NAMES = ["list_own_products", "promo_plan_weekly", "shipments_weekly", "forecast_weekly"]
 AS_OF = "2011-01-26"
 FIRST = dt.date(2011, 1, 5)
 SHIP_WEEKS = [FIRST + dt.timedelta(days=7 * i) for i in range(7)]  # last 2011-02-16
 PLAN_WEEKS = [FIRST + dt.timedelta(days=7 * i) for i in range(30)]
 PROMO_KEYS = ["upc", "week_end_date", "feature_share", "display_share", "tpr_share", "avg_discount"]
 SHIP_KEYS = ["upc", "week_end_date", "cases", "units"]
+FORECAST_KEYS = ["upc", "week_end_date", "forecast_units", "baseline_units", "lift", "promo_planned"]
 AUDIT_FIELDS = {"ts", "requester", "as_of", "request", "params", "decision", "reason", "rows"}
 
 
@@ -80,7 +81,7 @@ def no_rows_read(monkeypatch):
 # --- tool set -----------------------------------------------------------------
 
 
-def test_exactly_three_tools_in_order_without_bound_params(data_dir):
+def test_exactly_four_tools_in_order_without_bound_params(data_dir):
     tools = responder.build_responder_tools("GROCER", data_dir, AS_OF)
     assert [t.__name__ for t in tools] == TOOL_NAMES
     for t in tools:
@@ -115,6 +116,9 @@ def test_product_list_is_not_audited(data_dir):
         ("promo_plan_weekly", {"start": "2011/01/05"}, "invalid_request"),
         ("shipments_weekly", {"start": "2011-02-02", "end": "2011-01-05"}, "invalid_request"),
         ("promo_plan_weekly", {"end": "2011-05-04"}, "beyond_horizon"),
+        ("forecast_weekly", {"upcs": [1001, 9999]}, "not_own_product"),
+        ("forecast_weekly", {"end": "2011-05-04"}, "beyond_horizon"),
+        ("forecast_weekly", {"start": "bad"}, "invalid_request"),
     ],
 )
 def test_deny_returns_no_rows_and_never_queries(data_dir, no_rows_read, tool, kwargs, reason):
@@ -185,6 +189,79 @@ def test_one_audit_line_per_request_call_with_same_fields(data_dir):
     assert all(set(line) == AUDIT_FIELDS for line in lines)
 
 
+# --- forecast_weekly ---------------------------------------------------------------------
+# Fixture at as-of 2011-01-26: shipments up to 2011-02-02 are the sales proxies of 2010-12-29 (12,
+# no plan row), 2011-01-05..01-26 (24, 36, 48, 60, all plan weeks at share 0.5 = promotion).
+# Baseline 12, lift median(2, 3, 4, 5) = 3.5, every forecast week is planned -> 42.
+
+
+def test_forecast_allow_rows_contract_values_and_audit(data_dir):
+    out = _tools(data_dir)["forecast_weekly"](upcs=[1001])
+    assert set(out) == {"decision", "reason", "rows"}
+    assert (out["decision"], out["reason"]) == ("allow", "ok")
+    rows = out["rows"]
+    assert all(list(r) == FORECAST_KEYS for r in rows)
+    expected_weeks = [(dt.date(2011, 1, 26) + dt.timedelta(days=7 * k)).isoformat() for k in range(1, 14)]
+    assert [r["week_end_date"] for r in rows] == expected_weeks  # ends at the horizon end 2011-04-27
+    assert all(type(r["upc"]) is int and type(r["promo_planned"]) is bool for r in rows)
+    assert all(type(r[k]) is float for r in rows for k in ("forecast_units", "baseline_units", "lift"))
+    assert {(r["baseline_units"], r["lift"], r["forecast_units"], r["promo_planned"]) for r in rows} == {
+        (12.0, 3.5, 42.0, True)
+    }
+    json.dumps(out, allow_nan=False)
+    [line] = _audit_lines(data_dir)
+    assert set(line) == AUDIT_FIELDS
+    assert line["request"] == "forecast_weekly"
+    assert line["params"] == {"upcs": [1001], "start": None, "end": None}
+    assert (line["decision"], line["reason"], line["rows"]) == ("allow", "ok", 13)
+
+
+def test_forecast_all_own_products_sorted(data_dir):
+    rows = _tools(data_dir)["forecast_weekly"]()["rows"]
+    assert len(rows) == 26
+    keys = [(r["upc"], r["week_end_date"]) for r in rows]
+    assert keys == sorted(keys) and {r["upc"] for r in rows} == {1001, 1002}
+
+
+def test_forecast_end_exactly_horizon_end_allowed(data_dir):
+    out = _tools(data_dir)["forecast_weekly"](start="2011-04-27", end="2011-04-27")
+    assert out["decision"] == "allow" and len(out["rows"]) == 2
+
+
+def test_forecast_past_period_is_empty_allow(data_dir):
+    out = _tools(data_dir)["forecast_weekly"](start="2011-01-05", end="2011-01-26")
+    assert (out["decision"], out["rows"]) == ("allow", [])
+
+
+def test_forecast_cells_do_not_depend_on_request_period(data_dir):
+    tools = _tools(data_dir)
+    full = {(r["upc"], r["week_end_date"]): r for r in tools["forecast_weekly"]()["rows"]}
+    part = tools["forecast_weekly"](upcs=["1002"], start="2011-03-02", end="2011-03-16")["rows"]
+    assert [r["week_end_date"] for r in part] == ["2011-03-02", "2011-03-09", "2011-03-16"]
+    assert all(r == full[(r["upc"], r["week_end_date"])] for r in part)
+
+
+def test_forecast_store_reads_ignore_request_period(data_dir, monkeypatch):
+    calls = []
+    for name in ("promo_plan", "shipments"):
+        original = getattr(ManufacturerStore, name)
+
+        def spy(self, *args, _name=name, _original=original, **kwargs):
+            calls.append((_name, args, kwargs))
+            return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(ManufacturerStore, name, spy)
+    _tools(data_dir)["forecast_weekly"](upcs=["1001"], start="2011-03-02", end="2011-03-16")
+    assert {c[0] for c in calls} == {"promo_plan", "shipments"}
+    for _, args, kwargs in calls:
+        assert not args and set(kwargs) == {"upcs"} and list(kwargs["upcs"]) == [1001]
+
+
+def test_forecast_as_of_none_uses_last_shipment_week(data_dir):
+    rows = _tools(data_dir, as_of=None)["forecast_weekly"](upcs=[1001])["rows"]
+    assert rows[0]["week_end_date"] == "2011-02-23" and rows[-1]["week_end_date"] == "2011-05-18"
+
+
 # --- audit failure ------------------------------------------------------------------
 
 
@@ -195,6 +272,8 @@ def test_audit_failure_raises_and_returns_nothing(data_dir):
         tools["promo_plan_weekly"]()
     with pytest.raises(OSError):
         tools["shipments_weekly"](upcs=[9999])
+    with pytest.raises(OSError):
+        tools["forecast_weekly"]()
 
 
 def test_missing_manufacturer_dir_raises(tmp_path):
@@ -270,7 +349,7 @@ def test_concurrent_contexts_do_not_mix(data_dir):
 # --- agent ----------------------------------------------------------------------------
 
 
-def test_agent_has_exactly_the_three_tools(data_dir):
+def test_agent_has_exactly_the_four_tools(data_dir):
     a = responder.build_responder_agent("GROCER", data_dir, AS_OF, model=ScriptedLlm())
     assert isinstance(a, LlmAgent)
     assert [t.__name__ for t in a.tools] == TOOL_NAMES

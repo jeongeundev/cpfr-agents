@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from cpfr.manufacturer import policy
-from cpfr.manufacturer.policy import HORIZON_DAYS, PROMO_PLAN, SHIPMENTS, SHIPMENT_LAG_DAYS, compute, decide
+from cpfr.manufacturer.policy import FORECAST, HORIZON_DAYS, PROMO_PLAN, SHIPMENTS, SHIPMENT_LAG_DAYS, compute, decide
 
 OWN = {1001, 1002}
 AS_OF = dt.date(2011, 1, 26)
@@ -57,7 +57,7 @@ def _dates(df):
     ],
 )
 def test_malformed_args_are_invalid(params):
-    for request in (PROMO_PLAN, SHIPMENTS):
+    for request in (PROMO_PLAN, SHIPMENTS, FORECAST):
         assert decide(request, params, OWN, HORIZON_END) == ("deny", "invalid_request")
 
 
@@ -72,7 +72,7 @@ def test_invalid_wins_over_later_rules():
 
 
 def test_competitor_upc_mixed_in_denies_whole_request():
-    for request in (PROMO_PLAN, SHIPMENTS):
+    for request in (PROMO_PLAN, SHIPMENTS, FORECAST):
         assert decide(request, {"upcs": [1001, 9999]}, OWN, HORIZON_END) == ("deny", "not_own_product")
 
 
@@ -184,3 +184,66 @@ def test_compute_reapplies_upc_and_date_filters():
     got = compute(SHIPMENTS, {"upcs": ["1002"], "start": str(weeks[1]), "end": str(weeks[2])}, frame, AS_OF)
     assert set(got.upc) == {1002}
     assert _dates(got) == weeks[1:3]
+
+
+# --- forecast_weekly -------------------------------------------------------------------
+
+
+def forecast_frame(upcs=(1002, 1001), n=13):
+    """Forecast rows for the n weeks after AS_OF, in reverse key order so sorting is visible."""
+    rows = [
+        (u, pd.Timestamp(AS_OF + k * WEEK), 10.0 * k, 10.0, float(k), k % 2 == 0)
+        for u in upcs
+        for k in range(n, 0, -1)
+    ]
+    return pd.DataFrame(
+        rows, columns=["upc", "week_end_date", "forecast_units", "baseline_units", "lift", "promo_planned"]
+    )
+
+
+def test_forecast_code():
+    assert FORECAST == "forecast_weekly"
+    assert FORECAST in policy.REQUESTS
+    assert policy.FORECAST_COLUMNS == ["forecast_units", "baseline_units", "lift", "promo_planned"]
+
+
+def test_forecast_judgment_order():
+    assert decide(FORECAST, {"upcs": [9999], "end": str(HORIZON_END + WEEK)}, OWN, HORIZON_END) == (
+        "deny",
+        "not_own_product",
+    )
+    assert decide(FORECAST, {"end": str(HORIZON_END + WEEK)}, OWN, HORIZON_END) == ("deny", "beyond_horizon")
+    assert decide(FORECAST, {"start": str(HORIZON_END + WEEK)}, OWN, HORIZON_END) == ("deny", "beyond_horizon")
+    assert decide(FORECAST, {"end": str(HORIZON_END)}, OWN, HORIZON_END) == ("allow", "ok")
+    assert decide(FORECAST, {}, OWN, HORIZON_END) == ("allow", "ok")
+    assert decide(FORECAST, {"start": "2000-01-05", "upcs": []}, OWN, HORIZON_END) == ("allow", "ok")
+
+
+def test_forecast_compute_defaults_to_all_thirteen_weeks_sorted():
+    frame = forecast_frame()
+    got = compute(FORECAST, {}, frame, AS_OF)
+    assert list(got.columns) == ["upc", "week_end_date", *policy.FORECAST_COLUMNS]
+    expected = frame.sort_values(["upc", "week_end_date"]).reset_index(drop=True)
+    pd.testing.assert_frame_equal(got, expected)
+    assert _dates(got) == [AS_OF + k * WEEK for k in range(1, 14)]
+
+
+def test_forecast_compute_slices_start_end_inclusive_and_upcs():
+    got = compute(
+        FORECAST, {"upcs": ["1001"], "start": str(AS_OF + 2 * WEEK), "end": str(AS_OF + 4 * WEEK)}, forecast_frame(), AS_OF
+    )
+    assert set(got.upc) == {1001}
+    assert _dates(got) == [AS_OF + k * WEEK for k in (2, 3, 4)]
+
+
+def test_forecast_compute_has_no_rows_at_or_before_as_of():
+    frame = forecast_frame()
+    past = frame.iloc[:1].assign(week_end_date=pd.Timestamp(AS_OF))  # a stray row at the as-of week
+    got = compute(FORECAST, {"start": str(AS_OF - 10 * WEEK), "end": str(AS_OF)}, pd.concat([frame, past]), AS_OF)
+    assert got.empty
+    assert list(got.columns) == ["upc", "week_end_date", *policy.FORECAST_COLUMNS]
+
+
+def test_forecast_compute_refuses_beyond_horizon():
+    with pytest.raises(ValueError):
+        compute(FORECAST, {"end": str(HORIZON_END + WEEK)}, forecast_frame(), AS_OF)
