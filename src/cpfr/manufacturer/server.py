@@ -23,6 +23,13 @@ Layers, outermost first:
 Every response carries one `policy_results` artifact holding the configured as-of week and
 every request-tool result of the task.
 
+Consensus receive path: a message whose only part is a `cpfr.consensus.v1` data part never
+reaches the model. Code checks it (format, own products, as-of week, cell set, the manufacturer
+forecast recomputed with `cpfr.manufacturer.forecast`, duplicate run), stores it as
+<data_dir>/manufacturer/consensus/<run_id>.json, writes one `consensus_receive` audit line and
+answers with one `consensus_receipt` artifact (completed when stored, failed when refused). A
+consensus part mixed with other parts, or sent to an existing task, is refused the same way.
+
 Run: python -m cpfr.manufacturer.server (env CPFR_DATA_DIR, CPFR_AS_OF, CPFR_MODEL,
 CPFR_PARTNER_TOKENS, CPFR_HOST, CPFR_PORT).
 """
@@ -32,13 +39,15 @@ import datetime as dt
 import hmac
 import json
 import logging
+import math
 import os
 import sys
+import uuid
 from pathlib import Path
 
 import uvicorn
 from a2a.auth.user import User
-from a2a.helpers.proto_helpers import get_text_parts, new_data_part
+from a2a.helpers.proto_helpers import get_data_parts, get_text_parts, new_data_part
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.context import ServerCallContext
 from a2a.server.request_handlers import DefaultRequestHandler
@@ -54,7 +63,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
 
-from cpfr.manufacturer import audit, policy, responder
+from cpfr.manufacturer import audit, forecast, policy, responder
 from cpfr.manufacturer.agent import DEFAULT_MODEL
 from cpfr.manufacturer.store import ManufacturerStore
 
@@ -71,6 +80,13 @@ DEFAULT_PORT = 8002
 TEXT_NO_TEXT = "Only text messages are accepted. Please send the request as text."
 TEXT_TURN_FAILED = "The request could not be processed."
 TEXT_NO_ANSWER = "The request was processed; see the policy_results table."
+TEXT_CONSENSUS_STORED = "The consensus result was stored; see the consensus_receipt."
+TEXT_CONSENSUS_REFUSED = "The consensus result was refused; see the consensus_receipt."
+
+CONSENSUS_KIND = "cpfr.consensus.v1"
+CONSENSUS_REQUEST = "consensus_receive"
+RECEIPT_NAME = "consensus_receipt"
+RECEIPT_ID = "consensus_receipt"
 
 
 # --- tokens and authentication --------------------------------------------------------------
@@ -201,14 +217,151 @@ def _wire_item(item: dict) -> dict:
                                "end": _wire_date(params.get("end"))}}
 
 
+# --- consensus receive ----------------------------------------------------------------------
+
+_TOP_KEYS = {"kind", "run_id", "as_of", "created_at", "params", "cells", "retailer_evidence"}
+_PARAMS_KEYS = {"diff_threshold", "promo_threshold"}
+_CELL_KEYS = {"upc", "week_end_date", "retailer_forecast", "manufacturer_forecast", "rel_diff", "flagged",
+              "consensus", "source"}
+_CELL_NUMBERS = ("retailer_forecast", "manufacturer_forecast", "rel_diff", "consensus")
+_EVIDENCE_KEYS = {"upc", "baseline_units", "weeks"}
+_EVIDENCE_WEEK_KEYS = {"week_end_date", "units"}
+_SOURCES = {"average", "manufacturer", "retailer"}
+
+
+class _Refused(Exception):
+    """A consensus message refused with a deny reason."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def consensus_dir(data_dir: Path | str) -> Path:
+    return Path(data_dir) / "manufacturer" / "consensus"
+
+
+def _is_consensus(value) -> bool:
+    return isinstance(value, dict) and value.get("kind") == CONSENSUS_KIND
+
+
+def _record(value, keys: set[str]) -> dict:
+    if not isinstance(value, dict) or set(value) != keys:
+        raise ValueError("unexpected keys")
+    return value
+
+
+def _list(value) -> list:
+    if not isinstance(value, list):
+        raise ValueError("not a list")
+    return value
+
+
+def _number(value) -> float:
+    """A finite number >= 0; bool is not a number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise ValueError(value)
+    return value
+
+
+def _count(value) -> int:
+    """An int >= 0; protobuf sends every number as a double, so integral doubles become ints."""
+    value = _number(value)
+    if isinstance(value, float):
+        if not value.is_integer():
+            raise ValueError(value)
+        value = int(value)
+    return value
+
+
+def _day(value) -> str:
+    if policy.parse_date(value) is None:
+        raise ValueError(value)
+    return value
+
+
+def _run_id(value) -> str | None:
+    """The run id when it is a UUID in canonical form (it names a file), else None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return value if str(uuid.UUID(value)) == value else None
+    except ValueError:
+        return None
+
+
+def _parse_consensus(msg) -> dict:
+    """The message with integral counts as ints; ValueError when it breaks the wire format."""
+    msg = dict(_record(msg, _TOP_KEYS))
+    if msg["kind"] != CONSENSUS_KIND or _run_id(msg["run_id"]) is None:
+        raise ValueError("kind or run_id")
+    if msg["as_of"] is not None:
+        _day(msg["as_of"])
+    created = msg["created_at"]
+    if not isinstance(created, str) or dt.datetime.fromisoformat(created).utcoffset() != dt.timedelta(0):
+        raise ValueError("created_at")
+    for value in _record(msg["params"], _PARAMS_KEYS).values():
+        if not 0 < _number(value) <= 1:
+            raise ValueError(value)
+    cells = []
+    for cell in _list(msg["cells"]):
+        cell = dict(_record(cell, _CELL_KEYS))
+        cell["upc"] = _count(cell["upc"])
+        _day(cell["week_end_date"])
+        for key in _CELL_NUMBERS:
+            _number(cell[key])
+        if not isinstance(cell["flagged"], bool) or cell["source"] not in _SOURCES:
+            raise ValueError("flagged or source")
+        cells.append(cell)
+    evidence = []
+    for item in _list(msg["retailer_evidence"]):
+        item = dict(_record(item, _EVIDENCE_KEYS))
+        item["upc"] = _count(item["upc"])
+        _number(item["baseline_units"])
+        weeks = []
+        for week in _list(item["weeks"]):
+            week = dict(_record(week, _EVIDENCE_WEEK_KEYS))
+            _day(week["week_end_date"])
+            week["units"] = _count(week["units"])
+            weeks.append(week)
+        item["weeks"] = weeks
+        evidence.append(item)
+    msg["params"] = dict(msg["params"])
+    msg["cells"], msg["retailer_evidence"] = cells, evidence
+    return msg
+
+
+def _readable_cells(msg) -> tuple[dict, int]:
+    """Audit params {upcs, start, end} and rows from the cells, as far as they can be read."""
+    try:
+        parsed = _parse_consensus(msg)
+    except (ValueError, TypeError):
+        parsed = None
+    cells = parsed["cells"] if parsed else (msg.get("cells") if isinstance(msg, dict) else None)
+    if not isinstance(cells, list):
+        return {"upcs": None, "start": None, "end": None}, 0
+    upcs, weeks = set(), set()
+    for cell in cells:
+        if not isinstance(cell, dict):
+            continue
+        with contextlib.suppress(ValueError, TypeError):
+            upcs.add(_count(cell.get("upc")))
+        with contextlib.suppress(ValueError, TypeError):
+            weeks.add(_day(cell.get("week_end_date")))
+    params = {"upcs": sorted(upcs), "start": min(weeks, default=None), "end": max(weeks, default=None)}
+    return params, len(cells) if parsed else 0
+
+
 class ResponderExecutor(AgentExecutor):
     """Runs the responder agent for the partner retailer, one model turn per task."""
 
     def __init__(self, partner: str, data_dir: Path | str, as_of: dt.date | str | None, model: str | BaseLlm):
-        configured = ManufacturerStore(data_dir, as_of).as_of
+        self._store = ManufacturerStore(data_dir, as_of)
+        configured = self._store.as_of
         self.as_of_text = configured.isoformat() if configured else None
         agent = responder.build_responder_agent(partner, data_dir, as_of, model)
         self._partner = partner
+        self._data_dir = data_dir
         self._runner = InMemoryRunner(agent=agent, app_name=APP_NAME)
 
     async def _end(self, updater: TaskUpdater, end, results: list[dict], text: str) -> None:
@@ -216,11 +369,93 @@ class ResponderExecutor(AgentExecutor):
         await updater.add_artifact([new_data_part(payload)], artifact_id=ARTIFACT_ID, name=ARTIFACT_NAME)
         await end(updater.new_agent_message([pb.Part(text=text)]))
 
+    def _check_consensus(self, msg: dict) -> dict:
+        """The parsed message when every receive check passes; raises _Refused otherwise."""
+        try:
+            parsed = _parse_consensus(msg)
+        except (ValueError, TypeError):
+            raise _Refused("invalid_request") from None
+        own = {int(u) for u in self._store.products().upc}
+        seen = [c["upc"] for c in parsed["cells"]] + [e["upc"] for e in parsed["retailer_evidence"]]
+        if not set(seen) <= own:
+            raise _Refused("not_own_product")
+        if parsed["as_of"] != self.as_of_text:
+            raise _Refused("as_of_mismatch")
+        effective = self._store.as_of or self._store.last_week
+        weeks = [(effective + dt.timedelta(days=7 * k)).isoformat() for k in range(1, forecast.HORIZON_WEEKS + 1)]
+        keys = [(c["upc"], c["week_end_date"]) for c in parsed["cells"]]
+        if len(keys) != len(set(keys)) or set(keys) != {(u, w) for u in own for w in weeks}:
+            raise _Refused("invalid_request")
+        frame = forecast.forecast(self._store.shipments(), self._store.promo_plan(), sorted(own), effective)
+        expected = {(int(r.upc), r.week_end_date.date().isoformat()): float(r.forecast_units)
+                    for r in frame.itertuples()}
+        for cell in parsed["cells"]:
+            want = expected.get((cell["upc"], cell["week_end_date"]))
+            if want is None or not math.isclose(cell["manufacturer_forecast"], want, rel_tol=1e-9):
+                raise _Refused("forecast_mismatch")
+        return parsed
+
+    def _store_consensus(self, parsed: dict) -> Path:
+        """Write the message plus received_at to a new file; raises _Refused on an existing run."""
+        folder = consensus_dir(self._data_dir)
+        folder.mkdir(exist_ok=True)  # no parents: a missing manufacturer dir raises
+        path = folder / f"{parsed['run_id']}.json"
+        body = json.dumps({**parsed, "received_at": dt.datetime.now(dt.UTC).isoformat()}, ensure_ascii=False,
+                          allow_nan=False)
+        try:
+            with open(path, "x", encoding="utf-8") as f:  # exclusive create: never overwrite a run
+                try:
+                    f.write(body)
+                except BaseException:
+                    f.close()
+                    path.unlink(missing_ok=True)
+                    raise
+        except FileExistsError:
+            raise _Refused("duplicate_run") from None
+        return path
+
+    async def _receive_consensus(self, updater: TaskUpdater, msg, *, acceptable: bool) -> None:
+        """The consensus receive path; the model is never called here.
+
+        On success the file is written first and the allow audit line second; if that audit
+        write fails the file is removed and the task fails. Any unexpected error (unreadable
+        store, audit failure) fails the task without a receipt, so it never reports allow.
+        """
+        params, rows = _readable_cells(msg)
+        run_id = _run_id(msg.get("run_id")) if acceptable else None
+        path = None
+        try:
+            try:
+                if not acceptable:
+                    raise _Refused("invalid_request")
+                path = self._store_consensus(self._check_consensus(msg))
+                decision, reason = "allow", "ok"
+            except _Refused as refused:
+                decision, reason = "deny", refused.reason
+            audit.record(self._data_dir, requester=self._partner, as_of=self.as_of_text, request=CONSENSUS_REQUEST,
+                         params=params, decision=decision, reason=reason, rows=rows)
+        except Exception:
+            logger.exception("consensus receive failed for task %s", updater.task_id)
+            if path is not None:
+                path.unlink(missing_ok=True)
+            await updater.failed(updater.new_agent_message([pb.Part(text=TEXT_TURN_FAILED)]))
+            return
+        receipt = {"run_id": run_id, "decision": decision, "reason": reason}
+        await updater.add_artifact([new_data_part(receipt)], artifact_id=RECEIPT_ID, name=RECEIPT_NAME)
+        allowed = decision == "allow"
+        end, text = (updater.complete, TEXT_CONSENSUS_STORED) if allowed else (updater.failed, TEXT_CONSENSUS_REFUSED)
+        await end(updater.new_agent_message([pb.Part(text=text)]))
+
     async def execute(self, context: RequestContext, event_queue) -> None:
+        parts = context.message.parts if context.message else []
+        consensus = [d for d in get_data_parts(parts) if _is_consensus(d)]
         if context.current_task is not None:
             # No task ever waits, so a follow-up only reaches here for a task still running.
             updater = TaskUpdater(event_queue, context.task_id, context.current_task.context_id)
-            await self._end(updater, updater.failed, [], TEXT_TURN_FAILED)
+            if consensus:
+                await self._receive_consensus(updater, consensus[0], acceptable=False)
+            else:
+                await self._end(updater, updater.failed, [], TEXT_TURN_FAILED)
             return
         updater = TaskUpdater(event_queue, context.task_id, context.context_id)
         await event_queue.enqueue_event(
@@ -231,6 +466,10 @@ class ResponderExecutor(AgentExecutor):
                 history=[context.message] if context.message else [],
             )
         )
+        if consensus:
+            # Only a message whose single part is the consensus data part is accepted.
+            await self._receive_consensus(updater, consensus[0], acceptable=len(parts) == 1)
+            return
         # Only text parts reach the model; data, tool-call and file parts are dropped.
         text = "\n".join(get_text_parts(context.message.parts) if context.message else []).strip()
         if not text:
@@ -269,6 +508,8 @@ SKILLS = [
      "Weekly promotion plan of the manufacturer's products at this retailer, up to 13 weeks ahead."),
     (policy.SHIPMENTS, "Weekly shipments",
      "Weekly shipments of the manufacturer's products to this retailer, up to the as-of week."),
+    (policy.FORECAST, "Weekly demand forecast",
+     "Weekly unit demand forecast of the manufacturer's products for the 13 weeks after the as-of week."),
 ]
 
 
