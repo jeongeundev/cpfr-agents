@@ -1,6 +1,6 @@
 # 인터페이스 계약
 
-현재 계약은 **조직 저장소 스키마**, **유통사 에이전트**(요청자가 부르는 도구, 감사 기록, 승인 대기 기록), **유통사 A2A 서버**(조직 간 와이어), **제조사 에이전트**, **평가용 Python 함수**, **명령행 진입점**이다. 조직 간 통신은 제조사 → 유통사 한 방향이다.
+현재 계약은 **조직 저장소 스키마**, **유통사 에이전트**(요청자가 부르는 도구, 감사 기록, 승인 대기 기록), **유통사 A2A 서버**(조직 간 와이어), **제조사 에이전트**(담당자 에이전트, 반출 정책, 응대 에이전트, 제조사 A2A 서버), **유통사 담당자 에이전트**, **평가용 Python 함수**, **명령행 진입점**이다. 조직 간 통신은 양방향이다.
 
 ## 공통 규약
 
@@ -33,6 +33,7 @@
 
 - `promo_plan` 에는 세 비율 합이 0보다 큰 주만 있다. 행이 없는 주는 판촉 없음이다.
 - `shipments` 에는 첫 주 행이 없다.
+- 위 세 파일은 `cpfr.data.build` 가 만든다. 이 밖에 제조사 서버가 `audit.jsonl`(추가 쓰기)을 쓰고, 제조사가 직접 만드는 토큰 파일 `partners.json` 을 읽는다. 둘 다 저장소 스키마가 아니다.
 
 ## 유통사 에이전트 — `cpfr.retailer`
 
@@ -132,7 +133,7 @@
 
 ## 제조사 에이전트 — `cpfr.manufacturer`
 
-**저장소.** `store.ManufacturerStore(data_dir, as_of=None)`: `products()`, `promo_plan(upcs, start, end)`(기준 주 무관), `shipments(upcs, start, end)`(`week_end_date ≤ as_of + 7일`), `manufacturer`(products 의 유일한 제조사 이름, 아니면 `ValueError`), `is_week_end(day)`. `upcs=[]` 는 빈 결과다.
+**저장소.** `store.ManufacturerStore(data_dir, as_of=None)`: `products()`, `promo_plan(upcs, start, end)`(기준 주 무관), `shipments(upcs, start, end)`(`week_end_date ≤ as_of + 7일`), `manufacturer`(products 의 유일한 제조사 이름, 아니면 `ValueError`), `last_week`(기준 주와 무관한 `shipments` 의 가장 늦은 주, 행이 없으면 `ValueError`), `is_week_end(day)`. `upcs=[]` 는 빈 결과다.
 
 **만들기.** `agent.build_agent(data_dir, retailer_url, token, as_of=None, model=DEFAULT_MODEL, http_client=None) -> LlmAgent`, `agent.agent_from_env()`(`CPFR_RETAILER_URL`·`CPFR_RETAILER_TOKEN` 필수, 없으면 `RuntimeError`). 도구 묶음은 `tools.build_tools(data_dir, retailer_url, token, as_of=None, http_client=None)`.
 
@@ -145,9 +146,76 @@
 | `check_retailer_request(request_id)` | 작업 번호(UUID) | 공통 반환 |
 | `cancel_retailer_request(request_id)` | 작업 번호(UUID) | 공통 반환 |
 
-- `ask_retailer` 검사: 요청 코드, 자사 UPC(생략·빈 목록 = 전체), 자사 카테고리(생략 = 전체), 날짜 형식·주 종료일·`start ≤ end`, 요청 종류에 맞지 않는 인자. 어기면 아무것도 보내지 않고 `invalid`.
+- `ask_retailer` 검사: 요청 코드, 자사 UPC(생략·빈 목록 = 전체), 자사 카테고리(생략 = 전체), 날짜 형식·주 종료일·`start ≤ end`, 날짜가 유효 기준 주(`as_of`, 없으면 `store.last_week`)보다 늦지 않음, 요청 종류에 맞지 않는 인자. 어기면 아무것도 보내지 않고 `invalid`.
 - 보내는 문장은 `tools.REQUEST_TEMPLATE`(영어, 생략한 값은 `all`/`any`)과 재개용 `tools.CHECK_TEXT` 뿐이다. 유통사 지시문이 `all`/`any` 를 인자 생략으로 읽도록 짝을 맞춰 두었다.
 - **공통 반환**: `status` ∈ {`completed`, `waiting_approval`, `rejected`, `canceled`, `failed`, `invalid`}, `request_id`(작업이 없으면 null), `text`(유통사 문장, 신뢰하지 않음), `results`(자기 기준 주 뒤 행을 뺀 `policy_results.results`), `retailer_as_of`, `as_of_mismatch`(한쪽만 null 인 경우 포함해 기준 주가 다르면 true), `dropped_rows`, `reason`(실패·invalid 이유, 그 밖에는 null). 401, 없는 작업, 끝난 작업에 재전송, 통신 오류, `policy_results` 가 없거나 둘 이상이면 `failed`.
+
+## 제조사 반출 정책 — `cpfr.manufacturer.policy`
+
+- `decide(request, params, own_upcs, horizon_end) -> (decision, reason)`: 계획·출고 행 없이 판정한다. 순서는 `docs/business-rules.md` "제조사 반출 정책".
+- `compute(request, params, frame, effective_as_of) -> DataFrame`: `allow` 가 아닌 요청이면 `ValueError`(소유 UPC 는 다시 보지 않으므로 호출 쪽이 `decide` 를 먼저 부르고 자사 행만 넘긴다). 출고 `+7일`, 계획 범위 끝(`end` 생략 시) 적용, `(upc, week_end_date)` 정렬, 값은 저장소 그대로.
+- 상수 `HORIZON_DAYS = 91`, `SHIPMENT_LAG_DAYS = 7`, `horizon_end(effective_as_of)`. 요청 코드 `PROMO_PLAN = "promo_plan_weekly"`, `SHIPMENTS = "shipments_weekly"`.
+
+## 제조사 응대 에이전트 — `cpfr.manufacturer.responder`
+
+**만들기.** `build_responder_agent(requester, data_dir, as_of=None, model=DEFAULT_MODEL) -> LlmAgent`(이름 `manufacturer_responder`, 모델을 부르지 않음). 도구 묶음은 `build_responder_tools(requester, data_dir, as_of=None)`. 유효 기준 주 = `as_of or store.last_week`(호출마다 계산), 계획 범위 끝 = 유효 기준 주 + 91일.
+
+| 도구 | 인자 | 결과 |
+|---|---|---|
+| `list_own_products()` | 없음 | 자사 상품 `[{upc, description, category, sub_category, product_size}]`. 감사 없음 |
+| `promo_plan_weekly(upcs, start, end)` | `upcs: list[int] | None`(생략·빈 목록 = 자사 전체), 날짜 선택 | 행 키 `upc, week_end_date` + `feature_share, display_share, tpr_share, avg_discount` |
+| `shipments_weekly(upcs, start, end)` | 같음 | 행 키 `upc, week_end_date` + `cases, units` |
+
+- 요청 도구 반환은 항상 세 키 `decision` ∈ {`allow`, `deny`}, `reason` ∈ {`ok`, `invalid_request`, `not_own_product`, `beyond_horizon`}, `rows`(`allow` 가 아니면 빈 목록, 날짜 `YYYY-MM-DD`, NaN → null, `(upc, week_end_date)` 순).
+- 순서: 판정 → 조회 → 감사 → 반환. 감사 실패는 예외다.
+- `task_results()`: 서버가 작업마다 여는 문맥(contextvars). 요청 도구가 감사 뒤에 `{request, params, decision, reason, rows}` 를 더한다. 문맥이 없으면 아무것도 하지 않는다.
+
+**감사 기록 — `data_dir/manufacturer/audit.jsonl`.** `audit.record(data_dir, *, requester, as_of, request, params, decision, reason, rows)`. 필드 `ts, requester, as_of, request, params, decision, reason, rows`, 모든 줄의 필드 집합이 같다.
+
+| 필드 | 값 |
+|---|---|
+| `requester` | 토큰의 유통사 이름. 인증 실패 줄은 null |
+| `as_of` | 설정한 기준 주 또는 null |
+| `request` | `promo_plan_weekly` · `shipments_weekly`. 인증 실패 줄은 null |
+| `params` | `upcs, start, end` 를 받은 그대로(JSON 으로 못 쓰는 값은 repr 문자열). 인증 실패 줄은 모두 null |
+| `decision`, `reason` | 반환과 같음. 인증 실패는 `deny`/`unauthenticated` |
+| `rows` | 반환 행 수 |
+
+`manufacturer/` 디렉터리가 없으면 만들지 않고 실패한다.
+
+## 제조사 A2A 서버 — `cpfr.manufacturer.server`
+
+**만들기.** `create_app(data_dir, as_of=None, model=DEFAULT_MODEL, tokens=None, host, port) -> Starlette`. `tokens` 는 항목이 정확히 하나인 `{토큰: 유통사}` dict 또는 파일 경로(생략 시 `data_dir/manufacturer/partners.json`). 파일이 없거나, 비었거나, 형식이 틀렸거나, 항목이 둘 이상이면 `RuntimeError`. 경로는 앱을 만들 때 붙는다(lifespan 불필요). 종료 때 `app.state.request_handler.aclose()`.
+
+**와이어(a2a-sdk 1.1.5, A2A 1.0, JSON-RPC).**
+- 에이전트 카드 `GET /.well-known/agent-card.json`(토큰 불필요): 요청 종류 두 개의 설명과 Bearer 보안 방식만. `streaming=false`, `push_notifications=false`.
+- 그 밖의 호출: `POST /`, `Authorization: Bearer <토큰>`, `A2A-Version: 1.0`. 토큰이 없거나 틀리면 HTTP 401.
+- 요청 메시지의 텍스트 조각만 모델로 간다. 텍스트가 없으면 모델 없이 실패. 확장 요청 헤더는 무시. 스트리밍·구독·푸시 알림·확장 카드·v0.3 호환은 꺼져 있다.
+- 작업 상태: 완료(completed) 또는 실패(failed). 대기 상태가 없다. 끝난 작업에 보내면 오류, 취소는 받지 않는다.
+- 응답 작업에는 `policy_results` artifact 가 항상 하나 있다. 데이터 조각 하나:
+
+```json
+{"as_of": "YYYY-MM-DD | null",
+ "results": [{"request": "promo_plan_weekly | shipments_weekly",
+              "params": {"upcs": [], "start": null, "end": null},
+              "decision": "allow | deny", "reason": "...", "rows": []}]}
+```
+
+  `as_of` 는 설정한 기준 주. `params` 는 정규화해 싣는다(UPC 정수 목록, 날짜 `YYYY-MM-DD` 또는 null, 읽을 수 없는 칸은 `[]`/null. 감사 기록에는 받은 그대로). `upcs: []` 는 "자사 전체"와 "읽을 수 없음"(이때는 거절이라 행 없음) 둘 다를 뜻한다.
+
+## 유통사 담당자 에이전트 — `cpfr.retailer.planner`
+
+**만들기.** `build_planner_agent(data_dir, manufacturer_url, token, manufacturer_name, as_of=None, model=DEFAULT_MODEL, http_client=None) -> LlmAgent`(이름 `retailer_planner`, 모델을 부르지 않음), `planner_from_env()`(`CPFR_MANUFACTURER_URL`·`CPFR_MANUFACTURER_TOKEN`·`CPFR_MANUFACTURER_NAME` 필수, 없으면 `RuntimeError`). `manufacturer_name` 의 상품이 유통사 `products` 에 없으면 `ValueError`. 도구 묶음은 `build_tools(data_dir, manufacturer_url, token, manufacturer_name, as_of=None, http_client=None)`. 유효 기준 주는 `as_of`, 없으면 `pos_weekly` 의 마지막 주(도구를 만들 때 한 번 읽음). 어떤 서버에도 게시하지 않는다.
+
+| 도구 | 인자 | 결과 |
+|---|---|---|
+| `list_products()` | 없음 | 유통사 전 상품 `[{upc, description, manufacturer, category, sub_category, product_size}]` |
+| `chain_weekly_sales(upcs, start, end)` | `upcs` 필수, 날짜 선택 | `{"error": str | null, "rows": [{upc, week_end_date, units, spend}]}`. 전 브랜드, 유효 기준 주 이하. `upcs` 가 비었거나 날짜 형식이 틀리면 조회 없이 `error` |
+| `ask_manufacturer(request, upcs, start, end)` | `request` 필수(`promo_plan_weekly`·`shipments_weekly`), `upcs` 생략·빈 목록 = 그 제조사 상품 전체 | 아래 반환 |
+
+- `ask_manufacturer` 검사: 요청 코드, 정수 UPC 가 모두 `manufacturer == manufacturer_name` 인 상품(경쟁사 UPC 는 보내지 않음), 날짜 형식·7일 간격 주 종료일·`start ≤ end`. 미래 날짜 허용. 어기면 아무것도 보내지 않고 `invalid`.
+- 보내는 문장은 `planner.REQUEST_TEMPLATE` 뿐이다(`upcs` 는 오름차순 정수 또는 `all`, 날짜는 `YYYY-MM-DD` 또는 `any`). 제조사 응대 지시문이 `all`/`any` 를 인자 생략으로 읽도록 짝을 맞춰 두었다.
+- **반환**: `status` ∈ {`completed`, `failed`, `invalid`}, `request_id`, `results`(칸마다 재검사하고 걸러낸 `policy_results.results`), `manufacturer_as_of`, `as_of_mismatch`(설정한 기준 주끼리, 한쪽만 null 포함), `dropped_rows`, `reason`. 제조사 문장은 없다. 걸러냄: 출고는 유효 기준 주 + 7일, 계획은 + 91일 뒤 행을 버린다. 401, 통신 오류, 완료가 아닌 작업, `policy_results` 가 없거나 둘 이상이거나 칸 하나라도 계약과 다르면 `failed`(이유에는 예외 종류·HTTP 상태만).
 
 ## 평가 함수 (평가자 전용)
 
@@ -177,4 +245,6 @@
 | `adk run agents/retailer` / `adk web agents` | 환경 변수 `CPFR_REQUESTER` 등, Gemini 키 | 유통사 에이전트와 대화(터미널 / 로컬 웹 화면) | `CPFR_REQUESTER` 가 없으면 에이전트 로드 실패 |
 | `python -m cpfr.retailer.server` | `CPFR_DATA_DIR`, `CPFR_AS_OF`, `CPFR_MODEL`, `CPFR_PARTNER_TOKENS`, `CPFR_HOST`(기본 `localhost`), `CPFR_PORT`(기본 `8001`), Gemini 키 | 유통사 A2A 서버 | 토큰 파일이 없거나 비면 종료 코드 2 |
 | `python -m cpfr.retailer.approvals list [--all]` / `approve <번호>` / `reject <번호>` | `--data-dir` 또는 `CPFR_DATA_DIR` | 대기 목록, 승인(경고 출력)·거절 | 대상이 pending 이 아니거나 없는 번호면 종료 코드 1, `retailer/` 가 없으면 2 |
-| `adk run agents/manufacturer` / `adk web agents` | `CPFR_RETAILER_URL`, `CPFR_RETAILER_TOKEN`(필수), `CPFR_AS_OF`, `CPFR_DATA_DIR`, `CPFR_MODEL`, Gemini 키 | 제조사 에이전트와 대화 | 필수 값이 없으면 에이전트 로드 실패 |
+| `adk run agents/manufacturer` / `adk web agents` | `CPFR_RETAILER_URL`, `CPFR_RETAILER_TOKEN`(필수), `CPFR_AS_OF`, `CPFR_DATA_DIR`, `CPFR_MODEL`, Gemini 키 | 제조사 담당자 에이전트와 대화 | 필수 값이 없으면 에이전트 로드 실패 |
+| `python -m cpfr.manufacturer.server` | `CPFR_DATA_DIR`, `CPFR_AS_OF`, `CPFR_MODEL`, `CPFR_PARTNER_TOKENS`(기본 `data/manufacturer/partners.json`), `CPFR_HOST`(기본 `localhost`), `CPFR_PORT`(기본 `8002`), Gemini 키 | 제조사 A2A 서버 | 토큰 파일이 없거나, 비었거나, 형식이 틀렸거나, 항목이 둘 이상이면 종료 코드 2 |
+| `adk run agents/retailer_planner` / `adk web agents` | `CPFR_MANUFACTURER_URL`, `CPFR_MANUFACTURER_TOKEN`, `CPFR_MANUFACTURER_NAME`(필수), `CPFR_AS_OF`, `CPFR_DATA_DIR`, `CPFR_MODEL`, Gemini 키 | 유통사 담당자 에이전트와 대화 | 필수 값이 없으면 로드 실패, 제조사 이름이 없는 이름이면 `ValueError` |
