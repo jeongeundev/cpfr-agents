@@ -210,7 +210,13 @@ def build_tools(
             days[name] = day
         if "start" in days and "end" in days and days["start"] > days["end"]:
             return None, "start must not be after end"
-        text = REQUEST_TEMPLATE.format(
+        if days:
+            # Sales are answered only up to the as-of week; a later date would only signal
+            # future plans. Read lazily so stores without shipments keep working without dates.
+            limit = store.as_of or store.last_week
+            if any(day > limit for day in days.values()):
+                return None, f"start and end must not be after the as-of week {limit.isoformat()}"
+        text =REQUEST_TEMPLATE.format(
             request=request,
             upcs=upcs_text,
             category=category_text,
