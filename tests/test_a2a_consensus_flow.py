@@ -1,0 +1,285 @@
+"""Consensus end to end: retailer run_consensus -> real manufacturer A2A server -> both saved files.
+
+Everything is in-process and key-less, as in test_a2a_reverse_flow.py: the planner tools' httpx
+client reaches the real manufacturer app through httpx.ASGITransport, and the manufacturer
+responder model is the scripted fake that reads the fixed request sentence and calls the tool it
+names. The retailer store is the conftest fixture (KELLOGG 1001, 1002; 6 weeks up to 2011-02-09);
+the manufacturer files are built here on the same Wednesday grid so that the manufacturer
+forecast is known by hand: a flat baseline per UPC, a lift of 2 learned from one past promoted
+week, and planned future promotions that make flagged cells of both kinds plus unflagged ones.
+The as-of week is the last fixture week, so the 13-week window is longer than the retailer's
+6 weeks; manufacturer rows outside the window (older, or past as-of + 7 days) are outliers that
+would change the forecast if they were read.
+"""
+
+import asyncio
+import datetime as dt
+import json
+import re
+
+import httpx
+import pandas as pd
+import pytest
+from fakes import ScriptedLlm, texts
+from test_a2a_flow import _model_input
+from test_a2a_reverse_flow import _TEMPLATE_RE, TOKEN, TOKENS, URL, answer_template
+from test_retailer_consensus import retailer_values
+
+from cpfr.manufacturer import audit as m_audit
+from cpfr.manufacturer import server
+from cpfr.retailer import audit as r_audit
+from cpfr.retailer import planner
+
+NAME = "KELLOGG"
+OWN = (1001, 1002)
+AS_OF = "2011-02-09"  # last fixture week
+EFFECTIVE = dt.date.fromisoformat(AS_OF)
+WEEK = dt.timedelta(days=7)
+FUTURE = [(EFFECTIVE + WEEK * k).isoformat() for k in range(1, 14)]
+WINDOW = [(EFFECTIVE - WEEK * k).isoformat() for k in range(12, -1, -1)]  # 13 sales weeks up to as-of
+PAST_PROMO = "2011-01-12"  # promoted sales week inside the window, proxy = 2 x baseline
+
+SAVE_KEYS = {"run_id", "as_of", "created_at", "manufacturer", "params", "delivered", "cells"}
+CELL_KEYS = {"upc", "week_end_date", "retailer_forecast", "manufacturer_forecast", "rel_diff", "flagged",
+             "consensus", "source"}
+
+# Retailer baselines on the fixture (checked in test_retailer_forecast_is_what_we_expect): 1001 -> 220, 1002 -> 169.
+# Mixed scenario: 1001 base 240 (~9% off -> average) with promotions in future weeks 2 and 5 (480 -> flagged,
+# manufacturer); 1002 base 336 (~66% off -> flagged, retailer), a promotion in week 3 (672 -> manufacturer) and a
+# sub-threshold plan row in week 4 (tpr 0.3: no lift, still flagged -> retailer).
+MIXED_BASE = {1001: 240, 1002: 336}
+MIXED_PLAN = {
+    (1001, FUTURE[1]): (0.6, 0.0, 0.0),
+    (1001, FUTURE[4]): (0.0, 0.0, 0.9),
+    (1002, FUTURE[2]): (0.0, 0.6, 0.0),
+    (1002, FUTURE[3]): (0.0, 0.0, 0.3),
+}
+MIXED_PROMO = {(1001, FUTURE[1]), (1001, FUTURE[4]), (1002, FUTURE[2])}
+# Quiet scenario: both bases within 20% of the retailer's and nothing planned ahead -> no flagged cell.
+QUIET_BASE = {1001: 240, 1002: 180}
+
+
+def write_manufacturer(data_dir, base: dict[int, int], future_plan: dict):
+    """manufacturer/{products,shipments,promo_plan}.parquet for KELLOGG 1001, 1002."""
+    out = data_dir / "manufacturer"
+    out.mkdir()
+    pd.DataFrame(
+        {
+            "upc": list(OWN),
+            "description": ["KELL FLAKES", "KELL LOOPS"],
+            "manufacturer": [NAME, NAME],
+            "category": ["COLD CEREAL", "COLD CEREAL"],
+            "sub_category": ["ADULT CEREAL", "KIDS CEREAL"],
+            "product_size": ["12 OZ", "10 OZ"],
+        }
+    ).to_parquet(out / "products.parquet")
+    ships = []
+    for upc, b in base.items():
+        # Sales week s is replenished by shipment week s + 7 days.
+        for s in WINDOW:
+            ships.append((upc, dt.date.fromisoformat(s) + WEEK, 2 * b if s == PAST_PROMO else b))
+        # Outliers: before the window, and a shipment past as-of + 7 days (never read).
+        for k in range(13, 33):
+            ships.append((upc, EFFECTIVE - WEEK * k + WEEK, 12_000))
+        ships.append((upc, EFFECTIVE + 2 * WEEK, 24_000))
+    pd.DataFrame(
+        [(u, pd.Timestamp(w), units // 12, units) for u, w, units in ships],
+        columns=["upc", "week_end_date", "cases", "units"],
+    ).to_parquet(out / "shipments.parquet")
+    plan_weeks = WINDOW + FUTURE + [(EFFECTIVE + WEEK * k).isoformat() for k in range(14, 20)]
+    plan = []
+    for upc in OWN:
+        for w in plan_weeks:
+            shares = (0.8, 0.0, 0.0) if w == PAST_PROMO else future_plan.get((upc, w), (0.0, 0.0, 0.0))
+            plan.append((upc, pd.Timestamp(w), *shares, 0.2 if any(shares) else 0.0))
+    pd.DataFrame(
+        plan, columns=["upc", "week_end_date", "feature_share", "display_share", "tpr_share", "avg_discount"]
+    ).to_parquet(out / "promo_plan.parquet")
+
+
+def manufacturer_expected(base, promo):
+    """The manufacturer forecast by hand: baseline, x2 in meaningful planned promotion weeks."""
+    return {(u, w): float(2 * base[u] if (u, w) in promo else base[u]) for u in OWN for w in FUTURE}
+
+
+@pytest.fixture
+def mixed_dir(retailer_data_dir):
+    write_manufacturer(retailer_data_dir, MIXED_BASE, MIXED_PLAN)
+    return retailer_data_dir
+
+
+@pytest.fixture
+def quiet_dir(retailer_data_dir):
+    write_manufacturer(retailer_data_dir, QUIET_BASE, {})
+    return retailer_data_dir
+
+
+def _lines(path):
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def _saved(folder):
+    return sorted(folder.glob("*.json")) if folder.exists() else []
+
+
+def run_consensus(data_dir, manufacturer_model, sent=None, as_of=AS_OF):
+    """One run_consensus call on the planner tools against a fresh in-process manufacturer app.
+
+    `sent` collects the JSON-RPC bodies the retailer sent to the manufacturer.
+    """
+
+    async def record(request: httpx.Request):
+        if sent is not None:
+            sent.append(json.loads(request.content))
+
+    async def go():
+        app = server.create_app(data_dir, as_of=as_of, model=manufacturer_model, tokens=TOKENS)
+        http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), timeout=30,
+                                 event_hooks={"request": [record]})
+        try:
+            tools = planner.build_tools(data_dir, URL, TOKEN, NAME, as_of=as_of, http_client=http)
+            return await {t.__name__: t for t in tools}["run_consensus"]()
+        finally:
+            await http.aclose()
+            await app.state.request_handler.aclose()
+
+    return asyncio.run(go())
+
+
+def _walk(value, key=None):
+    """(key, value) for every leaf in a JSON value, with the nearest dict key."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from _walk(v, k)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _walk(v, key)
+    else:
+        yield key, value
+
+
+def _sent_upcs(sent) -> set[int]:
+    """Every UPC in the sent bodies: `upc` fields of data parts and the upcs slot of each text."""
+    found = set()
+    for body in sent:
+        for key, value in _walk(body):
+            if key == "upc":
+                found.add(int(value))
+            elif key == "text":
+                match = _TEMPLATE_RE.fullmatch(value)
+                assert match, value  # nothing but the fixed template ever travels as text
+                if match.group(2) != "all":
+                    found |= {int(u) for u in match.group(2).split(", ")}
+    return found
+
+
+# --- the full flow ---------------------------------------------------------------------------
+
+
+def test_retailer_forecast_is_what_we_expect(retailer_data_dir):
+    r, _ = retailer_values(retailer_data_dir, AS_OF)
+    assert r == {(u, w): {1001: 220.0, 1002: 169.0}[u] for u in OWN for w in FUTURE}
+
+
+def test_consensus_end_to_end(mixed_dir):
+    manufacturer = ScriptedLlm(script=[answer_template, "forecast sent", answer_template, "plan sent"])
+    sent = []
+    out = run_consensus(mixed_dir, manufacturer, sent)
+
+    assert (out["status"], out["reason"], out["as_of"], out["delivered"]) == ("completed", "ok", AS_OF, True)
+    run_id = out["run_id"]
+
+    # Both sides saved the same cells.
+    [r_path] = _saved(mixed_dir / "retailer" / "consensus")
+    [m_path] = _saved(mixed_dir / "manufacturer" / "consensus")
+    assert r_path.name == m_path.name == f"{run_id}.json"
+    r_saved, m_saved = json.loads(r_path.read_text()), json.loads(m_path.read_text())
+    assert r_saved["cells"] == m_saved["cells"] == out["cells"]
+    assert r_saved["delivered"] is True and r_saved["manufacturer"] == NAME
+
+    # The retailer file holds the summary only: no evidence, no plan values.
+    assert set(r_saved) == SAVE_KEYS
+    assert all(set(c) == CELL_KEYS for c in r_saved["cells"])
+    assert not re.search(r"evidence|share|avg_discount|baseline|lift", r_path.read_text())
+
+    # Cell numbers: retailer from ① rows, manufacturer by hand, combined by the fixed rules.
+    r, _ = retailer_values(mixed_dir, AS_OF)
+    m = manufacturer_expected(MIXED_BASE, MIXED_PROMO)
+    cells = {(c["upc"], c["week_end_date"]): c for c in r_saved["cells"]}
+    assert set(cells) == {(u, w) for u in OWN for w in FUTURE}
+    for key, c in cells.items():
+        assert (c["retailer_forecast"], c["manufacturer_forecast"]) == (r[key], m[key])
+        rf, mf = c["retailer_forecast"], c["manufacturer_forecast"]
+        diff = abs(mf - rf) / ((mf + rf) / 2)
+        assert c["rel_diff"] == pytest.approx(diff)
+        assert c["flagged"] is (diff >= 0.2)
+        if c["flagged"] and key in MIXED_PROMO:
+            assert (c["source"], c["consensus"]) == ("manufacturer", mf)
+        elif c["flagged"]:
+            assert (c["source"], c["consensus"]) == ("retailer", rf)
+        else:
+            assert (c["source"], c["consensus"]) == ("average", (mf + rf) / 2)
+    sources = {c["source"] for c in cells.values()}
+    assert sources == {"manufacturer", "retailer", "average"}
+    assert cells[(1002, FUTURE[3])]["source"] == "retailer"  # plan row below the promotion threshold
+    assert out["flagged_cells"] == sum(c["flagged"] for c in cells.values()) == 2 + 13
+
+    # Manufacturer audit: forecast, plan (flagged cells only), receive.
+    m_lines = _lines(m_audit.audit_path(mixed_dir))
+    assert [(l["request"], l["decision"], l["reason"], l["requester"]) for l in m_lines] == [
+        ("forecast_weekly", "allow", "ok", "GROCER"),
+        ("promo_plan_weekly", "allow", "ok", "GROCER"),
+        ("consensus_receive", "allow", "ok", "GROCER"),
+    ]
+    assert m_lines[1]["params"] == {"upcs": list(OWN), "start": FUTURE[0], "end": FUTURE[-1]}
+    assert m_lines[2]["rows"] == 26
+
+    # Retailer audit: one consensus_push line.
+    [push] = _lines(r_audit.audit_path(mixed_dir))
+    assert (push["request"], push["requester"], push["decision"], push["rows"]) == ("consensus_push", NAME, "allow", 26)
+
+    # The manufacturer model saw the two template sentences only, never the consensus message.
+    assert len(manufacturer.requests) == 4
+    user_texts = {t for req in manufacturer.requests for c in req.contents if c.role == "user"
+                  for t in [p.text for p in c.parts or [] if p.text]}
+    assert user_texts == {
+        planner.REQUEST_TEMPLATE.format(request="forecast_weekly", upcs="all", start="any", end="any"),
+        planner.REQUEST_TEMPLATE.format(request="promo_plan_weekly", upcs="1001, 1002", start=FUTURE[0],
+                                        end=FUTURE[-1]),
+    }
+    seen = _model_input(manufacturer.requests)
+    assert run_id not in seen
+    assert not re.search(r"retailer_forecast|retailer_evidence|consensus\.v1|rel_diff", seen)
+    assert "220" not in " ".join(t for req in manufacturer.requests for t in texts(req))
+
+    # Three messages went out (two questions, one consensus), none naming a competitor UPC.
+    assert len(sent) == 3
+    assert _sent_upcs(sent) == set(OWN)
+
+
+def test_no_flagged_cells_skips_the_plan_question(quiet_dir):
+    manufacturer = ScriptedLlm(script=[answer_template, "forecast sent"])
+    out = run_consensus(quiet_dir, manufacturer)
+
+    assert (out["status"], out["delivered"], out["flagged_cells"]) == ("completed", True, 0)
+    assert {c["source"] for c in out["cells"]} == {"average"}
+    assert [l["request"] for l in _lines(m_audit.audit_path(quiet_dir))] == ["forecast_weekly", "consensus_receive"]
+    assert [l["request"] for l in _lines(r_audit.audit_path(quiet_dir))] == ["consensus_push"]
+    [r_path] = _saved(quiet_dir / "retailer" / "consensus")
+    [m_path] = _saved(quiet_dir / "manufacturer" / "consensus")
+    assert json.loads(r_path.read_text())["cells"] == json.loads(m_path.read_text())["cells"]
+    assert len(manufacturer.requests) == 2
+
+
+def test_manufacturer_model_without_tool_call_aborts_without_trace(mixed_dir):
+    manufacturer = ScriptedLlm(script=["I would rather not share a forecast."])
+    sent = []
+    out = run_consensus(mixed_dir, manufacturer, sent)
+
+    assert (out["status"], out["reason"], out["run_id"], out["delivered"], out["cells"]) == (
+        "aborted", "manufacturer_failed", None, None, [])
+    assert len(sent) == 1  # the forecast question only; no plan question, no consensus message
+    assert _saved(mixed_dir / "retailer" / "consensus") == []
+    assert _saved(mixed_dir / "manufacturer" / "consensus") == []
+    assert not any(l["request"] == "consensus_push" for l in _lines(r_audit.audit_path(mixed_dir)))
+    assert _lines(m_audit.audit_path(mixed_dir)) == []
