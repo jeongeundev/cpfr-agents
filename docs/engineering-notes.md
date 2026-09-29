@@ -68,6 +68,31 @@
 **감사 기록은 build 로 지워지지 않는다.**
 - `cpfr.data.build` 는 `retailer.duckdb` 만 unlink 한다. `data/retailer/audit.jsonl` 은 그대로 남아, 데이터를 다시 만든 뒤의 판정과 이전 판정이 한 파일에 섞인다. 평가 실행마다 기록을 구분하려면 실행마다 별도 `data_dir` 를 쓰거나 파일을 지운다.
 
+**ADK 의 A2A 게시 기본값(`to_a2a` + `A2aAgentExecutor`)은 여러 요청자를 받는 서버에 맞지 않는다.**
+- ADK 세션을 요청자가 고른 대화 번호로 찾는다(`A2A_USER_<context_id>`). 다른 요청자의 대화 번호를 대면 그 기록에 들어간다.
+- 요청자가 특정 확장을 요청하면 새 실행 경로로 바뀐다. 그 경로의 재개(`handle_user_input`)는 요청자가 보낸 도구 결과 조각을 모델에 넘긴다.
+- 작업 저장소 하나를 모두가 쓰고, 작업 목록·구독·푸시 알림 설정·v0.3 호환 경로를 연다.
+- 그래서 `cpfr.retailer.server` 는 a2a-sdk `DefaultRequestHandler` 에 직접 만든 실행기를 붙인다. 실행기는 요청자마다 ADK `InMemoryRunner` 를 따로 두고, 작업 저장소를 요청자 키로 나누며, 텍스트 조각만 모델에 넘기고, 재개 때는 모델을 돌리지 않는다. ADK A2A 기능에는 "실험적" 표시가 있으니, 버전을 올리면 격리·메시지 거름 테스트를 먼저 본다.
+
+**`to_a2a` 는 A2A 경로를 Starlette lifespan 안에서 붙인다.**
+- `httpx.ASGITransport` 는 lifespan 을 돌리지 않아, 테스트에서 경로가 없는 앱이 된다. `create_app` 은 경로를 앱 생성 때 바로 붙이고, 남은 승인 기록 정리도 그때 한다. 테스트가 끝나면 `app.state.request_handler.aclose()` 로 실행 중 작업을 정리한다.
+
+**a2a-sdk 1.1.5 는 protobuf 기반이다.**
+- 데이터 조각(Struct)의 숫자는 모두 double 로 온다. 제조사 도구는 정수로 떨어지는 값을 int 로 되돌린다(UPC, 개수). 소수 1.0 같은 값도 1 이 된다.
+- 요청에 `A2A-Version: 1.0` 헤더가 없거나 v0.3 메서드 이름을 쓰면 서버가 거부한다(호환 경로를 껐다).
+- 작업 번호만 있고 대화 번호가 없는 재전송은 SDK 가 새 대화 번호를 붙인다. 서버는 재개 때 저장된 작업의 대화 번호를 쓴다.
+
+**ADK 도구의 작업 문맥은 `contextvars` 로 넘긴다.**
+- 같은 요청자가 같은 대화 번호로 작업 둘을 동시에 보내면 ADK 세션 하나를 나눠 써 모델 대화 기록이 섞일 수 있다(결과 표·승인 기록은 작업별이라 안 섞인다). 다른 요청자와는 섞이지 않는다.
+- 도구는 요청자마다 한 번 만들지만, 승인 기록의 작업 번호와 결과 표는 작업마다 다르다. `tools.task_context(task_id)` 가 문맥 변수를 설정한다. ADK 2.10 은 동기 도구를 `contextvars.copy_context()` 아래에서(스레드 풀 포함) 부르므로 값이 도구까지 간다. 결과 목록은 같은 객체라 서버가 그대로 읽는다.
+
+**취소는 실행 중인 턴이 끝날 때까지 기다린다.**
+- 도구가 워커 스레드에서 도는 중에는 멈출 수 없다. 그래서 취소는 작업 잠금을 잡고 기다린 뒤 열린 승인 기록을 정리한다. 실제 모델이면 몇 초 걸릴 수 있다. 내보내기 중에 취소가 오면 행이 담긴 채 취소로 끝난다(내보낸 행과 감사 `allow` 줄이 어긋나지 않게).
+
+**워크트리에서 테스트할 때 import 경로.**
+- a2a-sdk 는 `google-adk[a2a]` 가 넓은 범위(`<2`)로 끌어오지만, 서버·클라이언트 코드는 1.x API(`owner_resolver`, protobuf 타입)를 직접 쓴다. 그래서 `pyproject.toml` 에 `a2a-sdk[http-server]>=1.1.5,<2` 를 직접 적었다.
+- `.venv` 의 편집 설치는 원래 저장소의 `src/` 를 가리킨다. 다른 워크트리에서 `.venv` 를 공유하면 `PYTHONPATH=src uv run --no-sync pytest` 로 돌려야 그 워크트리 코드를 테스트한다. `.gitignore` 의 `.venv` 는 심볼릭 링크도 막도록 끝 슬래시 없이 쓴다.
+
 ## 반복 작업 체크리스트(유통사 에이전트)
 
 **요청 도구를 추가하거나 정책 규칙을 바꿀 때**
@@ -75,6 +100,12 @@
 2. `policy.decide` 는 POS 없이 판정할 수 있게 유지한다. 가림 계산은 `policy.compute` 에 둔다.
 3. `tools.py` 에서 판정 → 조회 → 감사 → 반환 순서를 지킨다. `tests/test_retailer_agent.py` 의 도구 이름 집합, `docs/contracts.md` 의 도구 표와 `reason` 값 집합을 갱신한다.
 4. 확인: `uv run pytest` 전체 통과. 실데이터가 있으면 `tests/test_retailer_realdata.py` 도 통과.
+
+**조직 간 도구나 A2A 처리를 바꿀 때**
+1. 새 A2A 호출·경로가 요청자 범위로 제한되는지(다른 요청자의 작업·대화는 없음), 요청 메시지의 텍스트 외 조각이 모델에 닿지 않는지 확인한다.
+2. `policy_results` 모양을 바꾸면 제조사 도구 파싱(`cpfr.manufacturer.tools`)과 `docs/contracts.md` 를 함께 바꾼다.
+3. 제조사 → 유통사 텍스트는 문장 틀뿐이다. 틀에 새 칸을 넣으면 코드 검사를 거친 값만 넣는다.
+4. 확인: `tests/test_retailer_server.py`, `tests/test_a2a_flow.py`, 두 경계 검사 통과.
 
 ## 추정 기준선의 성질
 

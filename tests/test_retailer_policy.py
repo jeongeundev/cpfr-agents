@@ -443,3 +443,56 @@ def test_requester_is_not_hardcoded():
     pos = frame([row(i, 3, W1) for i in range(5)] + [row(i, 1, W1) for i in range(5)])
     rows, _, _ = compute("RIVAL", OWN_CHAIN, {}, PRODUCTS, pos)
     assert set(rows.upc) == {3}
+
+
+# --- approved ③ store rows --------------------------------------------------------------
+
+STORE_ROW_COLUMNS = ["store_num", "upc", "week_end_date", *policy.SALES_COLUMNS]
+
+
+def test_store_rows_match_hand_calculation():
+    pos = frame(
+        [
+            row(7, 1, W2, units=2, spend=5.0, base_price=3.0, feature=1),
+            row(3, 1, W1, units=0, spend=0.0, base_price=np.nan, display=1, tpr=1),
+            row(3, 2, W1, units=4, spend=8.0, base_price=2.5),
+            row(3, 1, W2, units=3, spend=6.0, base_price=2.0),
+            row(3, 3, W1, units=9, spend=9.0),  # competitor
+        ]
+    ).assign(visits=1, hhs=1)
+    rows = policy.store_rows(ME, {}, PRODUCTS, pos)
+    assert list(rows.columns) == STORE_ROW_COLUMNS
+    assert list(zip(rows.store_num, rows.upc, rows.week_end_date)) == [(3, 1, W1), (3, 1, W2), (3, 2, W1), (7, 1, W2)]
+    zero, second, other_upc, promo = (rows.iloc[i] for i in range(4))
+    assert zero.units == 0 and zero.spend == 0.0
+    assert pd.isna(zero.avg_price) and pd.isna(zero.avg_base_price)
+    assert (zero.feature_share, zero.display_share, zero.tpr_share) == (0.0, 1.0, 1.0)
+    assert second.avg_price == pytest.approx(2.0) and second.avg_base_price == 2.0
+    assert other_upc.avg_price == pytest.approx(2.0) and other_upc.avg_base_price == 2.5
+    assert promo.units == 2 and promo.spend == 5.0 and promo.avg_price == pytest.approx(2.5)
+    assert promo.avg_base_price == 3.0
+    assert (promo.feature_share, promo.display_share, promo.tpr_share) == (1.0, 0.0, 0.0)
+    assert rows.feature_share.dtype == float
+
+
+def test_store_rows_filter_upcs_and_period():
+    pos = frame([row(s, u, w) for s in (1, 2) for u in (1, 2, 3) for w in (W1, W2, W3)])
+    rows = policy.store_rows(ME, {"upcs": [2], "start": W2.strftime("%Y-%m-%d"), "end": W2.strftime("%Y-%m-%d")}, PRODUCTS, pos)
+    assert list(zip(rows.store_num, rows.upc, rows.week_end_date)) == [(1, 2, W2), (2, 2, W2)]
+    # One selling store is enough: no minimum-store rule for approved store rows.
+    single = policy.store_rows(ME, {"upcs": [1]}, PRODUCTS, frame([row(9, 1, W1)]))
+    assert len(single) == 1
+
+
+def test_store_rows_refuse_requests_not_needing_approval():
+    pos = frame([row(1, 1, W1)])
+    for requester, args in (("NOBODY", {}), (ME, {"upcs": [3]}), (ME, {"start": "bad"})):
+        with pytest.raises(ValueError):
+            policy.store_rows(requester, args, PRODUCTS, pos)
+
+
+def test_store_rows_are_deterministic():
+    pos = frame([row(s, u, w, units=s + u) for s in (5, 1, 3) for u in (2, 1) for w in (W2, W1)])
+    first = policy.store_rows(ME, {}, PRODUCTS, pos)
+    shuffled = policy.store_rows(ME, {}, PRODUCTS, pos.sample(frac=1, random_state=1))
+    pd.testing.assert_frame_equal(first, shuffled)

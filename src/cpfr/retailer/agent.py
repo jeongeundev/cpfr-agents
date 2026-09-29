@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 
 from google.adk.agents import LlmAgent
+from google.adk.models.base_llm import BaseLlm
 
 from cpfr.retailer.tools import build_tools
 
@@ -22,7 +23,8 @@ in a CPFR (collaborative forecasting) setting.
 - Use list_own_products to map product names to UPCs. Only the requester's own products exist for you.
 - Chain-wide weekly sales: own_chain_weekly. By store segment: own_segment_weekly.
   Store-level: own_store_weekly. Category totals and the requester's share: category_weekly.
-- Dates are YYYY-MM-DD week-ending dates.
+- Dates are YYYY-MM-DD week-ending dates. When a request gives upcs all, category all, start any or
+  end any, omit that argument (all own products or categories, no date limit).
 - Every tool result has a decision. If it is "deny", tell the requester the request was refused and
   give the reason. If it is "needs_approval", tell them the request is waiting for the retailer's
   approval and no data was released. Report suppressed_cells / suppressed_weeks when they are non-zero.
@@ -35,9 +37,13 @@ def build_agent(
     requester: str,
     data_dir: Path | str = "data",
     as_of: dt.date | str | None = None,
-    model: str = DEFAULT_MODEL,
+    model: str | BaseLlm = DEFAULT_MODEL,
 ) -> LlmAgent:
-    """An agent serving `requester`, reading `data_dir`/retailer only, seeing weeks up to `as_of`."""
+    """An agent serving `requester`, reading `data_dir`/retailer only, seeing weeks up to `as_of`.
+
+    `model` is a model name or a BaseLlm instance (e.g. a scripted model in tests). The A2A
+    server reuses this agent as is; per-task approval wiring comes from `tools.task_context`.
+    """
     return LlmAgent(
         name="retailer_agent",
         model=model,

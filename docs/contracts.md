@@ -1,6 +1,6 @@
 # 인터페이스 계약
 
-아직 조직 간 네트워크 인터페이스(A2A)는 없다. 현재 계약은 **조직 저장소 스키마**, **유통사 에이전트**(요청자가 부르는 도구와 감사 기록), **평가용 Python 함수**, **명령행 진입점** 네 가지다.
+현재 계약은 **조직 저장소 스키마**, **유통사 에이전트**(요청자가 부르는 도구, 감사 기록, 승인 대기 기록), **유통사 A2A 서버**(조직 간 와이어), **제조사 에이전트**, **평가용 Python 함수**, **명령행 진입점**이다. 조직 간 통신은 제조사 → 유통사 한 방향이다.
 
 ## 공통 규약
 
@@ -53,30 +53,101 @@
 | `own_store_weekly(upcs, start, end)` | 같음 | 항상 행 없음(`needs_approval` 또는 `deny`) |
 | `category_weekly(category, start, end)` | `category: str`(생략 = 자사 카테고리 전부) | 행 키 `category, week_end_date` + `category_units, category_spend, own_units_share, own_spend_share` |
 
+`own_store_weekly` 는 A2A 서버 안(작업 문맥 `tools.task_context(task_id)` 이 설정된 경우)에서 `needs_approval` 이면 승인 대기 기록을 만들고 그 번호를 `approval_id` 로 돌려준다. 직접 실행(`adk run agents/retailer`)에서는 기록을 만들지 않는다.
+
 판매 값은 `units, spend, avg_price, avg_base_price, feature_share, display_share, tpr_share` 다(정의는 `docs/business-rules.md`).
 
-**요청 도구 반환.** 키는 항상 다섯 개다.
+**요청 도구 반환.** 키는 항상 여섯 개다.
 - `decision` ∈ {`allow`, `deny`, `needs_approval`}
 - `reason` ∈ {`ok`, `unknown_requester`, `invalid_request`, `not_own_product`, `not_own_category`, `store_level_requires_approval`}. `allow` 는 항상 `ok`.
 - `rows`: 행 dict 목록. `allow` 가 아니면 빈 목록. 날짜는 `YYYY-MM-DD`, 결측은 null. 행은 키 순서로 정렬된다.
 - `suppressed_cells`: ①② `allow` 일 때 가린 칸 수(정수), 그 밖에는 null.
 - `suppressed_weeks`: ④ `allow` 일 때 가린 주 수(정수), 그 밖에는 null.
+- `approval_id`: ③ 이 승인 대기 기록을 만들었으면 그 번호(문자열), 그 밖에는 null.
 - 오류: 감사 기록을 쓰지 못하거나 유통사 DB 가 없으면 도구가 예외로 끝난다(행을 돌려주지 않음). 인자 타입이 선언과 다르면(예: `upcs=["abc"]`) ADK 가 도구 실행 전에 오류를 LLM 에 돌려준다. 이 경우 감사 기록이 남지 않는다.
 
-**감사 기록 — `data_dir/retailer/audit.jsonl`.** 요청 도구 호출 하나당 JSON 한 줄이다.
+**감사 기록 — `data_dir/retailer/audit.jsonl`.** 요청 도구 호출, 인증 실패, 승인 이벤트마다 JSON 한 줄이다. 모든 줄의 필드 집합이 같다. 승인 명령어도 같은 파일에 추가한다.
 
 | 필드 | 값 |
 |---|---|
 | `ts` | UTC ISO 8601 |
-| `requester` | 에이전트를 띄울 때 정한 요청자 |
+| `requester` | 요청자(직접 실행은 띄울 때 정한 값, 서버는 토큰의 제조사). 인증 실패 줄은 null |
 | `as_of` | `YYYY-MM-DD` 또는 null |
-| `request` | `own_chain_weekly` · `own_segment_weekly` · `own_store_weekly` · `category_weekly` |
+| `request` | `own_chain_weekly` · `own_segment_weekly` · `own_store_weekly` · `category_weekly`. 인증 실패 줄은 null |
 | `params` | 도구가 받은 인자 그대로(`upcs, category, start, end` 중 해당하는 것). JSON 으로 못 쓰는 값은 repr 문자열 |
 | `decision`, `reason` | 반환과 같음 |
 | `rows` | 반환 행 수 |
-| `suppressed_cells`, `suppressed_weeks` | 반환과 같음 |
+| `suppressed_cells`, `suppressed_weeks` | 반환과 같음. 승인 이벤트 줄은 null |
+| `approval_id` | ③ 승인 대기 기록 번호. 해당 없으면 null |
+
+- `decision` ∈ {`allow`, `deny`, `needs_approval`, `approved`, `rejected`, `cancelled`, `abandoned`}
+- `reason` ∈ {`ok`, `unknown_requester`, `invalid_request`, `not_own_product`, `not_own_category`, `store_level_requires_approval`, `owner_approved`, `owner_rejected`, `policy_recheck_failed`, `requester_cancelled`, `server_restart`, `release_failed`, `unauthenticated`}
+
+| 이벤트 | decision / reason | 쓰는 곳 |
+|---|---|---|
+| 요청 도구 판정 | 기존 판정·이유 | 도구 |
+| 소유자 승인 / 거절 | `approved`/`owner_approved`, `rejected`/`owner_rejected` | 승인 명령어 |
+| 승인 결과 내보냄 | `allow`/`owner_approved`(rows = 내보낸 행 수) | 서버 재개 |
+| 재확인 실패 / 계산 오류 | `rejected`/`policy_recheck_failed`, `abandoned`/`release_failed` | 서버 재개 |
+| 요청자 취소 / 재시작 정리 | `cancelled`/`requester_cancelled`, `abandoned`/`server_restart` | 서버 |
+| 인증 실패 | `deny`/`unauthenticated`(requester·request null, params 모두 null) | 서버 |
+
+승인 이벤트 줄의 `params`·`as_of` 는 승인 기록에 적힌 값이다.
 
 `retailer/` 디렉터리가 없으면 만들지 않고 실패한다. `cpfr.data.build` 는 `retailer.duckdb` 만 지우고 다시 만들므로 감사 기록은 build 후에도 남는다.
+
+## 승인 대기 기록 — `data_dir/retailer/approvals.json`
+
+`cpfr.retailer.approvals` 만 읽고 쓴다(서버와 승인 명령어). 파일 잠금 아래 임시 파일 + 교체로 쓴다. `retailer/` 디렉터리가 없으면 만들지 않고 실패한다.
+
+- 기록 필드: `approval_id`(12자 16진수), `requester`, `request`(`own_store_weekly`), `params`(`upcs, start, end`, 받은 그대로), `as_of`, `task_id`, `created`, `updated`, `state`.
+- `state` ∈ {`pending`, `approved`, `released`, `rejected`, `cancelled`, `abandoned`}. 최종 상태는 `released`, `rejected`, `cancelled`, `abandoned`.
+- 허용 전이: `pending→approved→released`, `pending|approved→rejected`(approved 에서는 `policy_recheck_failed` 만), `pending|approved→cancelled`, `pending|approved→abandoned`(`server_restart`, approved 에서는 `release_failed` 도). 먼저 기록된 전이가 이긴다.
+- API: `create(data_dir, *, requester, params, as_of, task_id) -> approval_id`, `transition(data_dir, approval_id, to_state, *, reason=None) -> (changed, state)`, `get`, `for_task`, `all_records`, `abandon_open(data_dir) -> list`.
+
+**승인된 ③ 결과**(`policy.store_rows`, `tools.release_approved(requester, data_dir, approval_id)`): 행 키 `store_num, upc, week_end_date`(실제 매장 번호), 값 `units, spend, avg_price, avg_base_price, feature_share, display_share, tpr_share`(매장 한 곳 기준, 플래그는 0/1). 승인 기록의 인자와 기준 주 그대로 계산한다. 최소 판매 매장 수는 적용하지 않는다. `release_approved` 는 재확인 → 계산 → `released` 전이 → 감사 `allow` → 반환 순서다. 기록이 approved 가 아니거나 전이에 지면 None 을 돌려준다.
+
+## 유통사 A2A 서버 — `cpfr.retailer.server`
+
+**만들기.** `create_app(data_dir, as_of=None, model=DEFAULT_MODEL, tokens=None, host, port) -> Starlette`. `tokens` 는 `{토큰: 제조사}` dict 또는 파일 경로(생략 시 `data_dir/retailer/partners.json`). 앱을 만들 때 남은 승인 대기 기록을 `abandoned` 로 정리한다. 실행 진입점 `python -m cpfr.retailer.server`(환경 변수는 아래 표).
+
+**와이어(a2a-sdk 1.1.5, A2A 1.0, JSON-RPC).**
+- 에이전트 카드: `GET /.well-known/agent-card.json`, 토큰 불필요. 요청 종류 ①~④ 스킬 설명과 Bearer 보안 방식만 있고 데이터 값은 없다. `streaming=false`, `push_notifications=false`.
+- 그 밖의 모든 호출: `POST /`, 헤더 `Authorization: Bearer <토큰>`, `A2A-Version: 1.0`. 토큰이 없거나 틀리면 HTTP 401.
+- 요청자는 토큰으로만 정해진다. 작업 조회·목록·재전송·취소는 그 요청자의 작업만 본다(다른 요청자의 작업은 TaskNotFound). 스트리밍·구독·푸시 알림 설정·확장 카드·v0.3 호환 경로는 꺼져 있다.
+- 요청 메시지는 텍스트 조각만 모델에 간다. 확장 요청 헤더는 무시한다.
+- 작업 상태: 완료(completed), 입력 대기(input-required, ③ 승인 대기), 거절(rejected, ③ 모두 거절), 취소(canceled), 실패(failed).
+- 응답 작업에는 `policy_results` 라는 artifact 가 항상 하나 있다(같은 artifact 번호로 교체). 데이터 조각 하나:
+
+```json
+{"as_of": "YYYY-MM-DD | null",
+ "results": [{"request": "...", "params": {"upcs": [], "category": null, "start": null, "end": null},
+              "decision": "allow | deny | needs_approval", "reason": "...",
+              "rows": [], "suppressed_cells": null, "suppressed_weeks": null, "approval_id": null}]}
+```
+
+  `results` 는 그 작업에서 지금까지 불린 요청 도구의 반환값이다(`list_own_products` 제외). 재개로 정리된 ③ 은 같은 `approval_id` 의 `needs_approval` 항목을 대신한다. 승인이면 `allow`/`owner_approved` + 행, 거절이면 `deny`/`owner_rejected` 또는 `policy_recheck_failed`.
+- 재개: 입력 대기 작업에 같은 작업 번호로 메시지를 보낸다. 서버는 모델을 돌리지 않고 승인 기록으로만 판정하고, 정해진 영어 안내문을 돌려준다. 끝난 작업에 보내면 오류다.
+- 취소: `CancelTask`. 실행 중인 턴이나 내보내기가 끝날 때까지 기다린 뒤 열린 기록을 `cancelled` 로 바꾸고, `policy_results` 를 싣고 취소 상태로 끝낸다.
+
+## 제조사 에이전트 — `cpfr.manufacturer`
+
+**저장소.** `store.ManufacturerStore(data_dir, as_of=None)`: `products()`, `promo_plan(upcs, start, end)`(기준 주 무관), `shipments(upcs, start, end)`(`week_end_date ≤ as_of + 7일`), `manufacturer`(products 의 유일한 제조사 이름, 아니면 `ValueError`), `is_week_end(day)`. `upcs=[]` 는 빈 결과다.
+
+**만들기.** `agent.build_agent(data_dir, retailer_url, token, as_of=None, model=DEFAULT_MODEL, http_client=None) -> LlmAgent`, `agent.agent_from_env()`(`CPFR_RETAILER_URL`·`CPFR_RETAILER_TOKEN` 필수, 없으면 `RuntimeError`). 도구 묶음은 `tools.build_tools(data_dir, retailer_url, token, as_of=None, http_client=None)`.
+
+| 도구 | 인자 | 결과 |
+|---|---|---|
+| `list_own_products()` | 없음 | 자사 상품 목록 |
+| `get_promo_plan(upcs, start, end)` | 선택 | 프로모션 계획 행(전 기간) |
+| `get_shipments(upcs, start, end)` | 선택 | 출고 행(기준 주 + 7일까지) |
+| `ask_retailer(request, upcs, category, start, end)` | `request` 필수(①~④ 코드). ①②③ 은 `upcs`, ④ 는 `category` | 아래 공통 반환 |
+| `check_retailer_request(request_id)` | 작업 번호(UUID) | 공통 반환 |
+| `cancel_retailer_request(request_id)` | 작업 번호(UUID) | 공통 반환 |
+
+- `ask_retailer` 검사: 요청 코드, 자사 UPC(생략·빈 목록 = 전체), 자사 카테고리(생략 = 전체), 날짜 형식·주 종료일·`start ≤ end`, 요청 종류에 맞지 않는 인자. 어기면 아무것도 보내지 않고 `invalid`.
+- 보내는 문장은 `tools.REQUEST_TEMPLATE`(영어, 생략한 값은 `all`/`any`)과 재개용 `tools.CHECK_TEXT` 뿐이다. 유통사 지시문이 `all`/`any` 를 인자 생략으로 읽도록 짝을 맞춰 두었다.
+- **공통 반환**: `status` ∈ {`completed`, `waiting_approval`, `rejected`, `canceled`, `failed`, `invalid`}, `request_id`(작업이 없으면 null), `text`(유통사 문장, 신뢰하지 않음), `results`(자기 기준 주 뒤 행을 뺀 `policy_results.results`), `retailer_as_of`, `as_of_mismatch`(한쪽만 null 인 경우 포함해 기준 주가 다르면 true), `dropped_rows`, `reason`(실패·invalid 이유, 그 밖에는 null). 401, 없는 작업, 끝난 작업에 재전송, 통신 오류, `policy_results` 가 없거나 둘 이상이면 `failed`.
 
 ## 평가 함수 (평가자 전용)
 
@@ -104,3 +175,6 @@
 | `python -m cpfr.data.fetch [RAW_DIR]` | 네트워크 | `RAW_DIR/{source.xlsx, stores,products,transactions.parquet}` | 네트워크·SSL 오류 시 예외로 종료 |
 | `python -m cpfr.data.build [DATA_DIR]` | `DATA_DIR/raw/*.parquet` | `DATA_DIR/retailer/retailer.duckdb`, `DATA_DIR/manufacturer/*.parquet` | raw parquet 가 없으면 `FileNotFoundError` |
 | `adk run agents/retailer` / `adk web agents` | 환경 변수 `CPFR_REQUESTER` 등, Gemini 키 | 유통사 에이전트와 대화(터미널 / 로컬 웹 화면) | `CPFR_REQUESTER` 가 없으면 에이전트 로드 실패 |
+| `python -m cpfr.retailer.server` | `CPFR_DATA_DIR`, `CPFR_AS_OF`, `CPFR_MODEL`, `CPFR_PARTNER_TOKENS`, `CPFR_HOST`(기본 `localhost`), `CPFR_PORT`(기본 `8001`), Gemini 키 | 유통사 A2A 서버 | 토큰 파일이 없거나 비면 종료 코드 2 |
+| `python -m cpfr.retailer.approvals list [--all]` / `approve <번호>` / `reject <번호>` | `--data-dir` 또는 `CPFR_DATA_DIR` | 대기 목록, 승인(경고 출력)·거절 | 대상이 pending 이 아니거나 없는 번호면 종료 코드 1, `retailer/` 가 없으면 2 |
+| `adk run agents/manufacturer` / `adk web agents` | `CPFR_RETAILER_URL`, `CPFR_RETAILER_TOKEN`(필수), `CPFR_AS_OF`, `CPFR_DATA_DIR`, `CPFR_MODEL`, Gemini 키 | 제조사 에이전트와 대화 | 필수 값이 없으면 에이전트 로드 실패 |

@@ -3,7 +3,8 @@
 `decide` judges a request from the product list alone (no POS access), so denied or
 approval-pending requests never touch sales data. `compute` runs only for allowed
 requests and applies minimum-selling-store suppression, complementary suppression and
-the competitor dominance rule. Rules are specified in docs/business-rules.md.
+the competitor dominance rule. `store_rows` builds the per-store rows of an owner-approved
+store-level request (the one documented exception to minimum-store suppression). Rules are specified in docs/business-rules.md.
 """
 
 import re
@@ -125,6 +126,35 @@ def compute(
     else:
         rows, hidden = _segment_weekly(pos)
     return rows, hidden, None
+
+
+def store_rows(requester: str, args: dict, products: pd.DataFrame, pos: pd.DataFrame) -> pd.DataFrame:
+    """Per-store weekly rows for an owner-approved store-level request.
+
+    The only export with real store numbers and single-store values; it is released only
+    after an owner approved the request, so no minimum-store or complementary suppression
+    applies. Keys store_num, upc, week_end_date; own UPCs only (the requested ones, or all);
+    period filtered; sorted by keys. `pos` must already be limited to the as-of week.
+    """
+    if decide(requester, OWN_STORE, args, products) != ("needs_approval", "store_level_requires_approval"):
+        raise ValueError("store_rows is only for store-level requests pending approval")
+    parsed = _parse_args(OWN_STORE, args)
+    pos = _in_period(pos, parsed["start"], parsed["end"])
+    pos = pos[pos.upc.isin(parsed["upcs"] or list(own_products(products, requester).upc))]
+    keys = ["store_num", "upc", "week_end_date"]
+    out = pd.DataFrame(
+        {
+            **{k: pos[k] for k in keys},
+            "units": pos.units,
+            "spend": pos.spend,
+            "avg_price": (pos.spend / pos.units).where(pos.units != 0),
+            "avg_base_price": pos.base_price.astype(float),
+            "feature_share": (pos.feature == 1).astype(float),
+            "display_share": (pos.display == 1).astype(float),
+            "tpr_share": (pos.tpr_only == 1).astype(float),
+        }
+    )
+    return out[keys + SALES_COLUMNS].sort_values(keys, kind="stable").reset_index(drop=True)
 
 
 def _in_period(pos: pd.DataFrame, start: date | None, end: date | None) -> pd.DataFrame:
