@@ -270,7 +270,7 @@ def test_card_is_public_and_carries_no_data_values(app):
     assert response.status_code == 200
     card = response.json()
     assert card["name"] and card["description"]
-    assert sorted(s["id"] for s in card["skills"]) == ["promo_plan_weekly", "shipments_weekly"]
+    assert sorted(s["id"] for s in card["skills"]) == ["forecast_weekly", "promo_plan_weekly", "shipments_weekly"]
     [scheme] = card["securitySchemes"].values()
     assert scheme["httpAuthSecurityScheme"]["scheme"].lower() == "bearer"
     assert card["capabilities"].get("pushNotifications", False) is False
