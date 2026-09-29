@@ -37,7 +37,7 @@ uv run pytest                        # 4. 확인. 전부 통과해야 한다
 ```bash
 uv run pytest                                # 전체(실데이터·Gemini 키가 있으면 그 테스트도 돈다)
 uv run pytest -m "not realdata and not llm"  # 합성 데이터 테스트만(빠름)
-uv run pytest -m llm                         # 실제 Gemini 테스트만(유통사 단독 + 두 에이전트 연결). 키가 없으면 모두 skip
+uv run pytest -m llm                         # 실제 Gemini 테스트만(유통사 단독 + 두 방향 연결). 키가 없으면 모두 skip
 ```
 
 - `llm` 테스트는 Gemini API 를 실제로 부르므로 요금이 들고, 모델 응답에 따라 결과가 흔들릴 수 있다. 판정은 모델의 답변 문장이 아니라 감사 기록으로 한다.
@@ -101,20 +101,56 @@ uv run adk web agents                # 또는 로컬 웹 화면(브라우저에�
 - 유통사 서버를 다시 띄우면 대기 중이던 요청은 사라지고(`abandoned`), 제조사는 다시 요청해야 한다.
 - 승인 기록은 `data/retailer/approvals.json`, 감사 기록은 `data/retailer/audit.jsonl` 에 쌓인다.
 
+## 반대 방향 실행(제조사 A2A 서버 + 유통사 담당자 에이전트)
+
+준비는 위와 같다. 두 서버가 같은 환경 변수 이름(`CPFR_PARTNER_TOKENS`, `CPFR_PORT`, `CPFR_AS_OF` 등)을 읽으므로 **서버마다 다른 터미널에서 띄우고, 한 셸에 export 해 둔 값을 다른 서버에 물려주지 않는다.**
+
+1. 제조사 토큰 파일을 만든다. 항목은 정확히 하나(이 유통사)여야 한다. 유통사 쪽 토큰과 다른 값을 쓴다.
+
+   ```bash
+   TOKEN=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
+   printf '{"%s": "GROCER"}\n' "$TOKEN" > data/manufacturer/partners.json   # 이름은 감사 기록에 남는 유통사 이름
+   ```
+
+2. 제조사 서버를 띄운다(터미널 1).
+
+   ```bash
+   export GOOGLE_API_KEY=...
+   export CPFR_AS_OF=2011-10-05                  # 선택. 없으면 데이터 마지막 주가 규칙용 기준 주
+   uv run python -m cpfr.manufacturer.server     # 기본 localhost:8002. 토큰 파일이 없거나 항목이 하나가 아니면 종료 코드 2
+   ```
+
+3. 유통사 담당자 에이전트를 띄운다(터미널 2).
+
+   ```bash
+   export GOOGLE_API_KEY=...
+   export CPFR_MANUFACTURER_URL=http://localhost:8002
+   export CPFR_MANUFACTURER_TOKEN=<1번의 토큰>
+   export CPFR_MANUFACTURER_NAME=KELLOGG         # 물어볼 제조사의 products.manufacturer 값
+   export CPFR_AS_OF=2011-10-05                  # 제조사 서버와 같은 값. 다르면 as_of_mismatch
+   uv run adk run agents/retailer_planner        # 또는 uv run adk web agents 에서 retailer_planner 선택
+   ```
+
+- 제조사 쪽에는 승인 대기가 없다. 13주를 넘는 계획 요청은 바로 거절된다.
+- 제조사 감사 기록은 `data/manufacturer/audit.jsonl` 에 쌓인다.
+
 ## 환경 변수
 
 | 이름 | 필수 | 뜻 |
 |---|---|---|
 | `GOOGLE_API_KEY` (또는 `GEMINI_API_KEY`) | 에이전트 실행·`llm` 테스트 | Gemini API 키. 둘 다 있으면 `GOOGLE_API_KEY` 가 쓰인다 |
 | `CPFR_REQUESTER` | 유통사 직접 실행 | 요청 제조사 이름. `products.manufacturer` 값과 정확히 같아야 한다(예: `KELLOGG`). 없는 이름이면 모든 요청이 거부된다 |
-| `CPFR_AS_OF` | 아니오 | 마지막으로 볼 주(`YYYY-MM-DD`, 포함). 없으면 전체 156주 |
+| `CPFR_AS_OF` | 아니오 | 마지막으로 볼 주(`YYYY-MM-DD`, 포함). 없으면 전체 156주. 규칙(계획 13주, 출고 범위, 질문 날짜 제한, 행 걸러냄)은 데이터 마지막 주를 기준 주로 쓴다 |
 | `CPFR_DATA_DIR` | 아니오 | data 루트. 기본 `data` |
 | `CPFR_MODEL` | 아니오 | Gemini 모델 이름. 기본 `gemini-2.5-flash` |
-| `CPFR_PARTNER_TOKENS` | 아니오(유통사 서버) | 토큰 파일 경로. 기본 `<CPFR_DATA_DIR>/retailer/partners.json`. 파일이 없거나 비면 서버가 뜨지 않는다 |
-| `CPFR_HOST`, `CPFR_PORT` | 아니오(유통사 서버) | 기본 `localhost`, `8001` |
+| `CPFR_PARTNER_TOKENS` | 아니오(두 서버) | 토큰 파일 경로. 유통사 서버 기본 `<CPFR_DATA_DIR>/retailer/partners.json`(파일이 없거나 비면 안 뜸), 제조사 서버 기본 `<CPFR_DATA_DIR>/manufacturer/partners.json`(항목이 정확히 하나가 아니면 안 뜸) |
+| `CPFR_HOST`, `CPFR_PORT` | 아니오(두 서버) | 기본 `localhost`, 유통사 `8001`·제조사 `8002` |
 | `CPFR_RETAILER_URL` | 제조사 에이전트 | 유통사 서버 주소(예: `http://localhost:8001`) |
 | `CPFR_RETAILER_TOKEN` | 제조사 에이전트 | 유통사가 발급한 토큰 |
+| `CPFR_MANUFACTURER_URL` | 유통사 담당자 에이전트 | 제조사 서버 주소(예: `http://localhost:8002`) |
+| `CPFR_MANUFACTURER_TOKEN` | 유통사 담당자 에이전트 | 제조사가 발급한 토큰 |
+| `CPFR_MANUFACTURER_NAME` | 유통사 담당자 에이전트 | 물어볼 제조사 이름(`products.manufacturer` 값, 예: `KELLOGG`). 이 제조사 상품의 UPC 만 보낼 수 있다 |
 
-`CPFR_AS_OF`, `CPFR_DATA_DIR`, `CPFR_MODEL` 은 유통사 서버와 제조사 에이전트가 같은 이름으로 읽는다. `CPFR_REQUESTER` 는 직접 실행(`adk run agents/retailer`)에서만 쓴다.
+`CPFR_AS_OF`, `CPFR_DATA_DIR`, `CPFR_MODEL` 은 모든 서버·에이전트가 같은 이름으로 읽는다. `CPFR_REQUESTER` 는 직접 실행(`adk run agents/retailer`)에서만 쓴다.
 
 배포 절차는 없다(로컬 실행 전용).

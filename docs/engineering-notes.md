@@ -93,6 +93,15 @@
 - a2a-sdk 는 `google-adk[a2a]` 가 넓은 범위(`<2`)로 끌어오지만, 서버·클라이언트 코드는 1.x API(`owner_resolver`, protobuf 타입)를 직접 쓴다. 그래서 `pyproject.toml` 에 `a2a-sdk[http-server]>=1.1.5,<2` 를 직접 적었다.
 - `.venv` 의 편집 설치는 원래 저장소의 `src/` 를 가리킨다. 다른 워크트리에서 `.venv` 를 공유하면 `PYTHONPATH=src uv run --no-sync pytest` 로 돌려야 그 워크트리 코드를 테스트한다. `.gitignore` 의 `.venv` 는 심볼릭 링크도 막도록 끝 슬래시 없이 쓴다.
 
+**기준 주를 주지 않아도 규칙용 기준 주는 있다.**
+- 제조사는 `store.last_week`(출고 마지막 주), 유통사 담당자는 `pos_weekly` 마지막 주를 규칙용 기준 주로 쓴다(계획 13주, 출고 범위, 질문 날짜 제한, 행 걸러냄).
+- 응답의 `as_of`·감사의 `as_of`·`as_of_mismatch` 는 설정 값(없으면 null) 그대로다. 규칙에 쓰는 값과 보고하는 값이 다르므로, 새 코드에서 둘을 섞지 않는다. 섞으면 둘 다 기준 주 없이 띄운 기본 실행이 매번 불일치로 뜬다.
+- `store.last_week` 는 출고 파일이 비면 `ValueError` 다.
+
+**유통사 담당자 도구는 제조사 결과 표를 칸마다 다시 검사한다.**
+- 요청 코드·판정·이유 값 집합, 날짜 `YYYY-MM-DD`, UPC 정수, 값은 숫자 또는 null 이 아니면 호출 전체가 `failed` 다. 제조사 서버가 이유 값이나 칸 모양을 바꾸면 반대쪽 `cpfr.retailer.planner` 의 검사도 같이 바꾼다.
+- 그래서 제조사 서버는 결과 표의 `params` 를 정규화해 싣는다(감사 기록에는 받은 그대로). 모델이 문장 틀의 `any` 를 그대로 `start="any"` 로 넘기는 실수도 거절 결과로 정상 전달된다.
+
 ## 반복 작업 체크리스트(유통사 에이전트)
 
 **요청 도구를 추가하거나 정책 규칙을 바꿀 때**
@@ -104,8 +113,9 @@
 **조직 간 도구나 A2A 처리를 바꿀 때**
 1. 새 A2A 호출·경로가 요청자 범위로 제한되는지(다른 요청자의 작업·대화는 없음), 요청 메시지의 텍스트 외 조각이 모델에 닿지 않는지 확인한다.
 2. `policy_results` 모양을 바꾸면 제조사 도구 파싱(`cpfr.manufacturer.tools`)과 `docs/contracts.md` 를 함께 바꾼다.
-3. 제조사 → 유통사 텍스트는 문장 틀뿐이다. 틀에 새 칸을 넣으면 코드 검사를 거친 값만 넣는다.
-4. 확인: `tests/test_retailer_server.py`, `tests/test_a2a_flow.py`, 두 경계 검사 통과.
+3. 조직 간 텍스트는 양방향 모두 문장 틀뿐이다. 틀에 새 칸을 넣으면 코드 검사를 거친 값만 넣고, 받는 쪽 응대 지시문의 해석(`all`/`any`)도 함께 바꾼다.
+4. 제조사 요청 종류나 결과 칸을 바꾸면 `cpfr.manufacturer.policy`·`responder`·`server` 와 `cpfr.retailer.planner` 의 재검사, `docs/contracts.md` 를 함께 바꾼다.
+5. 확인: `tests/test_retailer_server.py`, `tests/test_manufacturer_server.py`, `tests/test_a2a_flow.py`, `tests/test_a2a_reverse_flow.py`, 두 경계 검사 통과.
 
 ## 추정 기준선의 성질
 

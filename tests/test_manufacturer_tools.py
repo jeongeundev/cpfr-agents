@@ -391,8 +391,64 @@ def test_invalid_has_no_mismatch(mfr_dir):
 
 
 def test_tool_date_type_matches_week_grid(mfr_dir):
-    # The week grid comes from the own store, so a Wednesday two years out is still on it.
+    # The week grid comes from the own store, so a Wednesday two years before the data is still on it.
     fake = FakeRetailer()
-    far = (WEEKS[0] + dt.timedelta(days=7 * 104)).strftime("%Y-%m-%d")
-    got = _run(_tools(mfr_dir, fake)["ask_retailer"](request="own_chain_weekly", end=far))
+    far = (WEEKS[0] - dt.timedelta(days=7 * 104)).strftime("%Y-%m-%d")
+    got = _run(_tools(mfr_dir, fake)["ask_retailer"](request="own_chain_weekly", start=far))
     assert got["status"] == "completed"
+
+
+# --- dates after the effective as-of week ---------------------------------------------------
+
+NEXT_WEEK = "2011-02-02"  # the week after AS_OF
+LAST_SHIPMENT = "2011-02-23"  # latest shipments week in the fixture
+
+
+def _assert_invalid_unsent(got, fake):
+    assert got["status"] == "invalid"
+    assert "after the as-of week" in got["reason"]
+    assert got["request_id"] is None and got["results"] == []
+    assert set(got) == COMMON_KEYS
+    assert fake.http_requests == [] and fake.messages == []
+
+
+@pytest.mark.parametrize(
+    "dates",
+    [dict(end=NEXT_WEEK), dict(start=NEXT_WEEK), dict(start=AS_OF, end=NEXT_WEEK), dict(start=NEXT_WEEK, end=NEXT_WEEK)],
+)
+def test_dates_after_as_of_are_invalid_and_unsent(mfr_dir, dates):
+    fake = FakeRetailer()
+    got = _run(_tools(mfr_dir, fake)["ask_retailer"](request="own_chain_weekly", **dates))
+    _assert_invalid_unsent(got, fake)
+    assert AS_OF in got["reason"]
+
+
+def test_dates_up_to_as_of_are_sent(mfr_dir):
+    fake = FakeRetailer()
+    got = _run(_tools(mfr_dir, fake)["ask_retailer"](request="own_chain_weekly", start=AS_OF, end=AS_OF))
+    assert got["status"] == "completed"
+    assert get_text_parts(fake.messages[0][1]) == [
+        mtools.REQUEST_TEMPLATE.format(request="own_chain_weekly", upcs="all", category="all", start=AS_OF, end=AS_OF)
+    ]
+
+
+def test_no_as_of_limits_dates_to_last_shipments_week(mfr_dir):
+    fake = FakeRetailer()
+    ask = _tools(mfr_dir, fake, as_of=None)["ask_retailer"]
+    after = (pd.Timestamp(LAST_SHIPMENT) + pd.Timedelta(days=7)).strftime("%Y-%m-%d")
+    got = _run(ask(request="own_chain_weekly", end=after))
+    _assert_invalid_unsent(got, fake)
+    assert LAST_SHIPMENT in got["reason"]
+    got = _run(ask(request="own_chain_weekly", start=LAST_SHIPMENT, end=LAST_SHIPMENT))
+    assert got["status"] == "completed"
+    assert len(fake.messages) == 1
+    # The reported as_of stays the configured value (None), not the effective limit.
+    assert got["as_of_mismatch"] is True and got["retailer_as_of"] == AS_OF
+
+
+def test_omitted_dates_are_still_sent(mfr_dir):
+    for as_of in (AS_OF, None):
+        fake = FakeRetailer()
+        got = _run(_tools(mfr_dir, fake, as_of=as_of)["ask_retailer"](request="own_chain_weekly"))
+        assert got["status"] == "completed"
+        assert len(fake.messages) == 1

@@ -7,3 +7,4 @@
 | [0003](0003-deterministic-export-policy.md) | 반출 정책은 소유자 측 결정론적 코드로 강제한다 | 2026-09-27 |
 | [0004](0004-retailer-agent-adk-and-policy-values.md) | 유통사 에이전트는 ADK + Gemini, 반출 정책은 등급 단일 묶음 + 짝 가림 + 판매량·매출 지배 규칙 | 2026-09-28 |
 | [0005](0005-a2a-manufacturer-to-retailer.md) | 조직 간 통신은 A2A 자연어 + 결과 표, 토큰 인증, 사람이 승인하는 ③ 대기·재개, 제조사 질문은 문장 틀 | 2026-09-29 |
+| [0006](0006-manufacturer-policy-and-reverse-direction.md) | 제조사 반출 정책은 계획 13주·값 그대로·이 유통사 한 곳, 유통사 → 제조사는 담당자 에이전트가 문장 틀로 묻고 표만 받는다 | 2026-09-29 |

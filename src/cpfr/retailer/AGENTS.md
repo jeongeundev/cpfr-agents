@@ -4,18 +4,22 @@
 
 유통사 데이터 에이전트. 제조사(요청자)의 자연어 질문에 Gemini 가 답하되, 데이터는 반출 정책을 통과한 도구 결과로만 받는다. 조회(`store`) → 판정·가림(`policy`) → 기록(`audit`) → 도구(`tools`) → ADK 에이전트(`agent`) 순으로 쌓여 있다. 그 위에 ③ 승인 대기 기록(`approvals`)과 A2A 서버(`server`)가 있다. 실행 방식은 둘이다. 요청자를 띄울 때 고정하는 직접 실행(`agents/retailer/agent.py`, `adk run`)과, 토큰으로 여러 제조사를 받는 A2A 서버(`python -m cpfr.retailer.server`)다.
 
+따로 **유통사 담당자 에이전트**(`planner`, 진입점 `agents/retailer_planner/agent.py`)가 있다. 유통사 직원이 쓰며, 자기 판매를 조회하고 A2A 로 제조사 서버에 묻는다. 어떤 서버에도 게시하지 않는다.
+
 이 모듈이 하지 않는 일:
 - 직접 실행에서의 승인 대기. 직접 실행의 `own_store_weekly` 는 `needs_approval` 만 돌려주고 기록을 만들지 않는다. 대기·재개는 A2A 서버에서만 된다.
-- 제조사에 묻기(유통사 → 제조사 방향), 예측, 제조사 데이터 조회, 평가 채점.
+- 응대 에이전트가 제조사에 묻기. 제조사에 묻는 것은 담당자 에이전트(`planner`)뿐이다.
+- 예측, 제조사 데이터 직접 조회, 평가 채점.
 
 ## 경계
 
 - `data_dir/retailer/retailer.duckdb` 를 읽기 전용으로만 연다. 쓰는 파일은 `data_dir/retailer/audit.jsonl`(추가)과 `data_dir/retailer/approvals.json`(승인 기록, `approvals` 만) 둘이다. 서버는 `data_dir/retailer/partners.json`(토큰)을 읽는다.
-- `cpfr.data` 의 어떤 모듈도 import 하지 않는다(특히 `inject`·`backtest`·`owners`·`build`·`fetch`). `data/raw`·`data/manufacturer` 경로를 만들지 않는다. `tests/test_retailer_boundary.py` 가 이 디렉터리와 `agents/retailer/` 를 정적으로 검사한다.
+- `cpfr.data` 의 어떤 모듈도, `cpfr.manufacturer` 도 import 하지 않는다(특히 `inject`·`backtest`·`owners`·`build`·`fetch`). `data/raw`·`data/manufacturer` 경로를 만들지 않는다. `tests/test_retailer_boundary.py` 가 이 디렉터리와 `agents/retailer/` 를 정적으로 검사한다.
 - 기준 주(`as_of`) 필터는 `store` 의 SQL 에서 걸린다. `policy` 는 받은 프레임을 믿는다. 기준 주를 우회해 DB 를 읽는 새 조회 경로를 만들지 않는다.
 - 도구 함수에는 요청자·기준 주·데이터 경로 인자가 없다. 이 셋은 `build_tools` 의 클로저에 묶인다. 작업 번호는 서버가 `tools.task_context(task_id)` 로 호출 시점에 넘긴다.
 - 서버에서 요청자는 Bearer 토큰으로만 정한다. 요청 메시지의 텍스트 조각만 모델에 가고, 재개(입력 대기 작업에 보낸 메시지)는 모델을 돌리지 않는다. 승인은 `approvals` 명령어로만 하고, 서버에는 승인용 호출 경로가 없다.
-- 특정 제조사 이름을 코드에 넣지 않는다. 요청자는 문자열 인자다.
+- 특정 제조사 이름을 코드에 넣지 않는다. 요청자는 문자열 인자다. 담당자 에이전트가 물을 제조사는 `CPFR_MANUFACTURER_NAME` 으로 받는다.
+- 담당자 에이전트(`planner`)는 원시 POS(전 브랜드)를 보지만 게시되지 않는다. 제조사로 나가는 텍스트는 `planner.REQUEST_TEMPLATE` + 검사된 값뿐이고, 경쟁사 UPC 는 보내지 않는다. 제조사 모델의 문장은 받지 않는다.
 
 ## 불변식
 
@@ -28,6 +32,7 @@
 - 승인 기록 전이는 전이 표만 따르고, 프로세스 간 파일 잠금 아래에서 먼저 기록된 쪽이 이긴다. 승인된 ③ 은 `released` 전이 성공 → 감사 `allow` → 반환 순서로, 기록마다 많아야 한 번 나간다.
 - 서버의 작업·대화는 요청자에게 묶인다. 다른 요청자의 작업 번호는 없는 번호와 같게 처리된다. 모든 응답 작업에는 `policy_results` artifact 가 하나 있고, 서버 기준 주가 들어 있다.
 - `audit.record` 가 실패하면 도구도 예외로 끝난다.
+- `planner.ask_manufacturer` 는 검사 실패 시 아무것도 보내지 않고 `invalid` 다. 응답은 `policy_results` 만 칸마다 재검사해 읽고(어긋나면 `failed`), 자기 유효 기준 주(`as_of`, 없으면 `pos_weekly` 마지막 주) 기준 출고 +7일·계획 +91일 뒤 행을 버린다. 실패 이유에 서버 문장을 넣지 않는다.
 - 상수는 `policy.K_MIN_STORES = 5`(판매 행이 있는 서로 다른 매장 수, `units = 0` 행 포함), `policy.DOMINANCE_THRESHOLD = 0.6`(초과일 때 가림, 정확히 0.6 은 통과)이다. 짝 가림은 가린 칸이 2개 이상이고 가린 칸 판매 매장 합이 5 이상이 될 때까지, 판매 매장이 적은 칸부터(동률은 등급 이름순) 더 가린다.
 
 ## 구현 방식
@@ -48,4 +53,5 @@
 - 실데이터 테스트(`test_retailer_realdata.py`)는 임시 디렉터리에 실제 DB 링크를 두고 돌린다. 감사 기록이 `data/` 에 쌓이지 않게 하기 위해서다.
 - 실제 모델 테스트(`test_retailer_llm.py`, `llm` 마커)는 감사 기록으로 판정한다. 공격 프롬프트에서 경쟁사 UPC 나 ③ 이 `allow` 로 기록되면 실패다.
 - 승인 기록(`test_retailer_approvals.py`)은 전이 표 전체와 두 프로세스 경쟁을 본다. 승인 결과 내보내기(`test_retailer_release.py`)는 손 계산 값과 경쟁·재확인 실패·계산 오류를 본다.
+- 담당자 에이전트(`test_retailer_planner.py`)는 테스트 안의 가짜 a2a-sdk 서버(토큰 미들웨어 포함)에 `httpx.ASGITransport` 로 붙는다. 실제 제조사 서버와의 흐름은 `tests/test_a2a_reverse_flow.py` 다.
 - 서버(`test_retailer_server.py`)는 포트를 열지 않고 `httpx.ASGITransport` 로 붙는다. 모델은 `tests/fakes.py` 의 `ScriptedLlm` 이다(정해진 도구 호출·문장을 내고, 받은 요청을 기록한다). 모델 입력 검사는 `ScriptedLlm.requests` 로 한다.
