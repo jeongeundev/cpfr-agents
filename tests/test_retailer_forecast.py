@@ -1,0 +1,196 @@
+"""Retailer baseline forecast from ① (own_chain_weekly) rows: hand-computed cases on built frames."""
+
+import pandas as pd
+import pytest
+
+from cpfr.retailer import forecast as fc
+from cpfr.retailer import policy
+from cpfr.retailer.store import RetailerStore
+
+AS_OF = pd.Timestamp("2020-06-28")
+
+
+def week(k: int) -> pd.Timestamp:
+    """The week k weeks after AS_OF (negative for earlier weeks)."""
+    return AS_OF + pd.Timedelta(days=7 * k)
+
+
+def chain_row(upc, k, units, feature=0.0, display=0.0, tpr=0.0):
+    return {
+        "upc": upc,
+        "week_end_date": week(k),
+        "units": float(units),
+        "spend": float(units),
+        "avg_price": 1.0,
+        "avg_base_price": 1.0,
+        "feature_share": feature,
+        "display_share": display,
+        "tpr_share": tpr,
+    }
+
+
+def frame(rows):
+    return pd.DataFrame(rows, columns=["upc", "week_end_date", *policy.SALES_COLUMNS])
+
+
+def test_constants():
+    assert fc.PROMO_THRESHOLD == 0.5
+    assert fc.WINDOW_WEEKS == 13
+    assert fc.HORIZON_WEEKS == 13
+
+
+def test_baseline_excludes_promo_weeks():
+    rows = frame(
+        [
+            chain_row(1, -3, 100),
+            chain_row(1, -2, 500, feature=0.5),  # promo exactly at threshold
+            chain_row(1, -1, 120, display=0.49),  # below threshold: not promo
+            chain_row(1, 0, 400, tpr=0.9),
+            chain_row(1, -4, 90),
+        ]
+    )
+    out, evidence = fc.forecast(rows, [1], AS_OF)
+    # non-promo weeks -4, -3, -1: units 90, 100, 120 -> median 100
+    assert list(out.columns) == ["upc", "week_end_date", "retailer_forecast"]
+    assert (out.retailer_forecast == 100.0).all()
+    assert evidence == [
+        {
+            "upc": 1,
+            "baseline_units": 100.0,
+            "weeks": [
+                {"week_end_date": week(-4).strftime("%Y-%m-%d"), "units": 90},
+                {"week_end_date": week(-3).strftime("%Y-%m-%d"), "units": 100},
+                {"week_end_date": week(-1).strftime("%Y-%m-%d"), "units": 120},
+            ],
+        }
+    ]
+
+
+def test_even_count_median_is_mean_of_middle_two():
+    rows = frame([chain_row(1, -1, 10), chain_row(1, 0, 13)])
+    out, evidence = fc.forecast(rows, [1], AS_OF)
+    assert evidence[0]["baseline_units"] == 11.5
+    assert (out.retailer_forecast == 11.5).all()
+
+
+def test_fallback_when_every_window_week_is_promo():
+    rows = frame([chain_row(1, -2, 10, feature=1.0), chain_row(1, -1, 30, display=0.6), chain_row(1, 0, 20, tpr=0.7)])
+    out, evidence = fc.forecast(rows, [1], AS_OF)
+    assert evidence[0]["baseline_units"] == 20.0
+    assert [w["units"] for w in evidence[0]["weeks"]] == [10, 30, 20]
+    assert (out.retailer_forecast == 20.0).all()
+
+
+def test_suppressed_cell_absent_from_rows_is_not_used():
+    # Week -1 was suppressed by ① (not in chain_rows): baseline uses weeks -2 and 0 only.
+    rows = frame([chain_row(1, -2, 10), chain_row(1, 0, 30)])
+    _, evidence = fc.forecast(rows, [1], AS_OF)
+    assert evidence[0]["baseline_units"] == 20.0
+    assert [w["week_end_date"] for w in evidence[0]["weeks"]] == [
+        week(-2).strftime("%Y-%m-%d"),
+        week(0).strftime("%Y-%m-%d"),
+    ]
+
+
+def test_rows_after_as_of_are_not_used():
+    rows = frame([chain_row(1, 0, 10), chain_row(1, 1, 1000), chain_row(1, 5, 1000)])
+    out, evidence = fc.forecast(rows, [1], AS_OF)
+    assert evidence[0]["baseline_units"] == 10.0
+    assert [w["units"] for w in evidence[0]["weeks"]] == [10]
+    assert (out.retailer_forecast == 10.0).all()
+
+
+def test_rows_outside_recent_window_are_not_used():
+    # Window is AS_OF - 84 days .. AS_OF, both ends included (weeks -12 .. 0).
+    rows = frame([chain_row(1, -13, 1000), chain_row(1, -12, 10), chain_row(1, -20, 1000), chain_row(1, 0, 20)])
+    _, evidence = fc.forecast(rows, [1], AS_OF)
+    assert evidence[0]["baseline_units"] == 15.0
+    assert [w["week_end_date"] for w in evidence[0]["weeks"]] == [
+        week(-12).strftime("%Y-%m-%d"),
+        week(0).strftime("%Y-%m-%d"),
+    ]
+
+
+def test_upc_without_window_rows_has_no_forecast():
+    rows = frame([chain_row(1, 0, 10), chain_row(2, -13, 50), chain_row(2, 1, 50)])
+    out, evidence = fc.forecast(rows, [1, 2, 3], AS_OF)
+    assert set(out.upc) == {1}
+    assert [e["upc"] for e in evidence] == [1]
+
+
+def test_only_requested_upcs_are_forecast():
+    rows = frame([chain_row(1, 0, 10), chain_row(2, 0, 20)])
+    out, evidence = fc.forecast(rows, [2], AS_OF)
+    assert set(out.upc) == {2}
+    assert [e["upc"] for e in evidence] == [2]
+
+
+def test_thirteen_forecast_weeks_after_as_of():
+    rows = frame([chain_row(2, 0, 20), chain_row(1, -1, 10)])
+    out, evidence = fc.forecast(rows, [2, 1], AS_OF)
+    expected_weeks = [week(k) for k in range(1, 14)]
+    assert len(out) == 26
+    assert list(out.upc) == [1] * 13 + [2] * 13
+    for upc in (1, 2):
+        assert list(out[out.upc == upc].week_end_date) == expected_weeks
+    assert list(out[out.upc == 1].retailer_forecast) == [10.0] * 13
+    assert list(out[out.upc == 2].retailer_forecast) == [20.0] * 13
+    assert [e["upc"] for e in evidence] == [1, 2]
+
+
+def test_no_rows_gives_empty_frame():
+    out, evidence = fc.forecast(frame([]), [1], AS_OF)
+    assert out.empty
+    assert list(out.columns) == ["upc", "week_end_date", "retailer_forecast"]
+    assert evidence == []
+
+
+def test_as_of_accepts_iso_string():
+    rows = frame([chain_row(1, 0, 10)])
+    a = fc.forecast(rows, [1], AS_OF)
+    b = fc.forecast(rows, [1], AS_OF.strftime("%Y-%m-%d"))
+    pd.testing.assert_frame_equal(a[0], b[0])
+    assert a[1] == b[1]
+
+
+def test_deterministic_and_input_order_independent():
+    rows = frame([chain_row(1, -2, 10), chain_row(1, -1, 40, feature=1.0), chain_row(1, 0, 30), chain_row(2, 0, 5)])
+    a = fc.forecast(rows, [1, 2], AS_OF)
+    b = fc.forecast(rows.iloc[::-1].reset_index(drop=True), [2, 1], AS_OF)
+    pd.testing.assert_frame_equal(a[0], b[0])
+    assert a[1] == b[1]
+
+
+def test_input_frame_is_not_modified():
+    rows = frame([chain_row(1, 0, 10), chain_row(1, 3, 99)])
+    before = rows.copy()
+    fc.forecast(rows, [1], AS_OF)
+    pd.testing.assert_frame_equal(rows, before)
+
+
+def test_column_contract_with_policy_compute(retailer_data_dir):
+    """chain_rows built through the real ① policy on the synthetic retailer store."""
+    as_of = "2011-02-09"
+    store = RetailerStore(retailer_data_dir, as_of)
+    products = store.products()
+    upcs = [1001, 1002]
+    assert policy.decide("KELLOGG", policy.OWN_CHAIN, {}, products) == ("allow", "ok")
+    rows, _, _ = policy.compute("KELLOGG", policy.OWN_CHAIN, {}, products, store.pos(upcs=upcs))
+
+    out, evidence = fc.forecast(rows, upcs, as_of)
+
+    assert [e["upc"] for e in evidence] == upcs
+    for e in evidence:
+        mine = rows[rows.upc == e["upc"]]
+        promo = mine[["feature_share", "display_share", "tpr_share"]].max(axis=1) >= 0.5
+        used = mine[~promo]
+        assert [w["week_end_date"] for w in e["weeks"]] == list(used.week_end_date.dt.strftime("%Y-%m-%d"))
+        assert [w["units"] for w in e["weeks"]] == [int(u) for u in used.units]
+        assert e["baseline_units"] == pytest.approx(float(used.units.median()))
+        assert (out[out.upc == e["upc"]].retailer_forecast == e["baseline_units"]).all()
+    # UPC 1001 is on feature in every store in 2011-01-12, so that week is not in its evidence.
+    assert "2011-01-12" not in [w["week_end_date"] for w in evidence[0]["weeks"]]
+    assert len(evidence[0]["weeks"]) == 5
+    assert list(out.week_end_date.drop_duplicates()) == list(
+        pd.date_range("2011-02-16", periods=13, freq="7D")
+    )
