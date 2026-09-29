@@ -152,7 +152,8 @@
 
 ## 제조사 반출 정책 — `cpfr.manufacturer.policy`
 
-- `decide(request, params, own_upcs, horizon_end) -> (decision, reason)`: 계획·출고 행 없이 판정한다. 순서는 `docs/business-rules.md` "제조사 반출 정책".
+- `decide(request, params, own_upcs, horizon_end) -> (decision, reason)`: 계획·출고 행 없이 판정한다. 순서: 인자 형식 오류(`invalid_request`) → 자사 아닌 UPC(`not_own_product`) → 계획의 `start`·`end` 가 `horizon_end` 뒤(`beyond_horizon`) → `allow`/`ok`.
+- `parse_upc(value) -> int`, `parse_date(value) -> date | None`: 정책과 서버의 결과 표 정규화가 같은 방식으로 인자를 읽게 하는 공개 함수.
 - `compute(request, params, frame, effective_as_of) -> DataFrame`: `allow` 가 아닌 요청이면 `ValueError`(소유 UPC 는 다시 보지 않으므로 호출 쪽이 `decide` 를 먼저 부르고 자사 행만 넘긴다). 출고 `+7일`, 계획 범위 끝(`end` 생략 시) 적용, `(upc, week_end_date)` 정렬, 값은 저장소 그대로.
 - 상수 `HORIZON_DAYS = 91`, `SHIPMENT_LAG_DAYS = 7`, `horizon_end(effective_as_of)`. 요청 코드 `PROMO_PLAN = "promo_plan_weekly"`, `SHIPMENTS = "shipments_weekly"`.
 
@@ -215,7 +216,7 @@
 
 - `ask_manufacturer` 검사: 요청 코드, 정수 UPC 가 모두 `manufacturer == manufacturer_name` 인 상품(경쟁사 UPC 는 보내지 않음), 날짜 형식·7일 간격 주 종료일·`start ≤ end`. 미래 날짜 허용. 어기면 아무것도 보내지 않고 `invalid`.
 - 보내는 문장은 `planner.REQUEST_TEMPLATE` 뿐이다(`upcs` 는 오름차순 정수 또는 `all`, 날짜는 `YYYY-MM-DD` 또는 `any`). 제조사 응대 지시문이 `all`/`any` 를 인자 생략으로 읽도록 짝을 맞춰 두었다.
-- **반환**: `status` ∈ {`completed`, `failed`, `invalid`}, `request_id`, `results`(칸마다 재검사하고 걸러낸 `policy_results.results`), `manufacturer_as_of`, `as_of_mismatch`(설정한 기준 주끼리, 한쪽만 null 포함), `dropped_rows`, `reason`. 제조사 문장은 없다. 걸러냄: 출고는 유효 기준 주 + 7일, 계획은 + 91일 뒤 행을 버린다. 401, 통신 오류, 완료가 아닌 작업, `policy_results` 가 없거나 둘 이상이거나 칸 하나라도 계약과 다르면 `failed`(이유에는 예외 종류·HTTP 상태만).
+- **반환**: `status` ∈ {`completed`, `failed`, `invalid`}, `request_id`(UUID 형식일 때만, 아니면 null), `results`(칸마다 재검사하고 걸러낸 `policy_results.results`), `manufacturer_as_of`, `as_of_mismatch`(설정한 기준 주끼리, 한쪽만 null 포함), `dropped_rows`, `reason`. 제조사 문장은 없다. 걸러냄: 출고는 유효 기준 주 + 7일, 계획은 + 91일 뒤 행을 버린다. 401, 통신 오류, 완료가 아닌 작업, `policy_results` 가 없거나 둘 이상이거나 칸 하나라도 계약과 다르면 `failed`(이유에는 예외 종류·HTTP 상태만).
 
 ## 평가 함수 (평가자 전용)
 

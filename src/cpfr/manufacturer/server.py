@@ -174,7 +174,7 @@ def _wire_upcs(value) -> list[int]:
     if not isinstance(value, (list, tuple)):
         return []
     try:
-        return [policy._parse_upc(u) for u in value]
+        return [policy.parse_upc(u) for u in value]
     except (ValueError, TypeError):
         return []
 
@@ -182,7 +182,7 @@ def _wire_upcs(value) -> list[int]:
 def _wire_date(value) -> str | None:
     """A YYYY-MM-DD date string, or None when omitted or unparseable."""
     try:
-        parsed = policy._parse_date(value)
+        parsed = policy.parse_date(value)
     except (ValueError, TypeError):
         return None
     return parsed.isoformat() if parsed else None

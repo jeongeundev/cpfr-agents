@@ -20,10 +20,10 @@
 | 제조사 반출 정책·감사(`cpfr.manufacturer.policy`, `audit`) | 구현, 검증됨 | 합성 테스트 31개(판정 순서, 13주 범위 경계, 출고 +7일, 유효 기준 주, 감사 필드 집합) |
 | 제조사 응대 에이전트(`cpfr.manufacturer.responder`) | 구현, 모델 없이 검증됨 | 합성 테스트 25개(거절 시 조회 없음, 감사 실패, 도구 이름 집합, 지시문, 작업별 결과) |
 | 제조사 A2A 서버(`cpfr.manufacturer.server`) | 구현, 모델 없이 검증됨 | 가짜 모델 테스트 38개(단일 토큰, 401 + 감사, 텍스트 거름, 결과 표, 인자 정규화) |
-| 유통사 담당자 에이전트(`cpfr.retailer.planner`) | 구현, 모델 없이 검증됨 | 합성 테스트 63개(경쟁사 UPC 차단, 문장 틀, 제조사 문장 버림, 결과 표 재검사, 기준 주 걸러냄). `adk run agents/retailer_planner` 는 키가 없어 대화 확인 안 함 |
+| 유통사 담당자 에이전트(`cpfr.retailer.planner`) | 구현, 모델 없이 검증됨 | 합성 테스트 68개(경쟁사 UPC 차단, 작업 번호 UUID 검사, 문장 틀, 제조사 문장 버림, 결과 표 재검사, 기준 주 걸러냄). `adk run agents/retailer_planner` 는 키가 없어 대화 확인 안 함 |
 | 조직 간 전체 흐름 | 구현, 모델 없이 검증됨 | 가짜 모델 두 개로 프로세스 안 연결: 제조사 → 유통사 8개(`test_a2a_flow.py`), 유통사 → 제조사 10개(`test_a2a_reverse_flow.py`, 13주 거절·잘못된 토큰·경쟁사 UPC·기준 주 불일치 포함). 실제 Gemini 연결 테스트 7개(`test_a2a_llm.py` 4, `test_a2a_reverse_llm.py` 3)는 키가 없어 돌지 않았다 |
 
-`uv run pytest`: 610개 통과, `llm` 12개 skip(2026-09-29, 실데이터 있음, Gemini 키 없음).
+`uv run pytest`: 615개 통과, `llm` 12개 skip(2026-09-29, 실데이터 있음, Gemini 키 없음).
 
 ## 남은 일 (순서대로)
 

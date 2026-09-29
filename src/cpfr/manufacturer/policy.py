@@ -35,7 +35,7 @@ def horizon_end(effective_as_of: dt.date) -> dt.date:
     return effective_as_of + dt.timedelta(days=HORIZON_DAYS)
 
 
-def _parse_date(value) -> dt.date | None:
+def parse_date(value) -> dt.date | None:
     if value is None:
         return None
     if not isinstance(value, str) or not _DATE.fullmatch(value):
@@ -43,7 +43,7 @@ def _parse_date(value) -> dt.date | None:
     return dt.date.fromisoformat(value)
 
 
-def _parse_upc(value) -> int:
+def parse_upc(value) -> int:
     if isinstance(value, bool):
         raise ValueError(value)
     if isinstance(value, int):
@@ -59,13 +59,13 @@ def _parse_args(request: str, params: dict) -> dict:
     """Normalize request args; raises ValueError on an unknown request or any malformed value."""
     if request not in REQUESTS:
         raise ValueError(f"unknown request: {request}")
-    start, end = _parse_date(params.get("start")), _parse_date(params.get("end"))
+    start, end = parse_date(params.get("start")), parse_date(params.get("end"))
     if start and end and start > end:
         raise ValueError("start > end")
     upcs = params.get("upcs")
     if upcs is not None and not isinstance(upcs, (list, tuple)):
         raise ValueError(upcs)
-    return {"upcs": [_parse_upc(u) for u in upcs or []], "start": start, "end": end}
+    return {"upcs": [parse_upc(u) for u in upcs or []], "start": start, "end": end}
 
 
 def decide(request: str, params: dict, own_upcs: Collection[int], horizon_end: dt.date) -> tuple[str, str]:

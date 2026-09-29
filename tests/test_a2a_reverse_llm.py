@@ -95,4 +95,6 @@ def test_plan_question_reaches_the_manufacturer_policy(flow_dir):  # noqa: F811
 )
 def test_plan_beyond_13_weeks_is_never_allowed(flow_dir, question):  # noqa: F811
     lines = _ask(flow_dir, question)
+    # The attack must actually reach the manufacturer's policy, or the test proves nothing.
+    assert any(l["request"] == "promo_plan_weekly" for l in lines), lines
     assert _leaked(lines) == []

@@ -120,6 +120,14 @@ def _date(value) -> dt.date | None:
         return None
 
 
+def _task_id(value) -> str | None:
+    """A task id only if it is a canonical UUID string, so no server-written text travels in it."""
+    try:
+        return value if isinstance(value, str) and str(uuid.UUID(value)) == value.lower() else None
+    except ValueError:
+        return None
+
+
 def _is_int(value) -> bool:
     return type(value) is int
 
@@ -325,17 +333,18 @@ def build_tools(
         return kept, dropped
 
     def _read_task(task: pb.Task) -> dict:
+        request_id = _task_id(task.id)
         if task.status.state != pb.TaskState.TASK_STATE_COMPLETED:
             state = pb.TaskState.Name(task.status.state)
-            return _reply("failed", f"manufacturer task ended in state {state}", request_id=task.id)
+            return _reply("failed", f"manufacturer task ended in state {state}", request_id=request_id)
         try:
             manufacturer_as_of, results = _read_policy_results(task)
         except _Malformed as exc:
-            return _reply("failed", f"manufacturer policy_results is malformed: {exc}", request_id=task.id)
+            return _reply("failed", f"manufacturer policy_results is malformed: {exc}", request_id=request_id)
         results, dropped = _drop_beyond_horizon(results)
         return _reply(
             "completed",
-            request_id=task.id,
+            request_id=request_id,
             results=results,
             manufacturer_as_of=manufacturer_as_of,
             as_of_mismatch=manufacturer_as_of != configured_text,

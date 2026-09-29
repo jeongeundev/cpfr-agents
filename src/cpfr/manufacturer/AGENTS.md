@@ -38,7 +38,7 @@
 - `store.ManufacturerStore` 는 DuckDB 메모리 연결로 parquet 를 읽고, 필터를 SQL 에서 건다. `upcs=[]` 는 빈 결과라서, 도구가 빈 목록·생략을 자사 전체로 바꿔 넘긴다. 주 종료일 검사는 저장소 날짜에서 7일 간격을 구한다(요일을 하드코딩하지 않음).
 - `tools.build_tools` 는 동기 자사 데이터 도구 3개와 비동기 유통사 도구 3개를 돌려준다. A2A 클라이언트는 카드를 받지 않고 로컬 카드(JSON-RPC, A2A 1.0, 스트리밍 없음)로 만든다. 호출마다 `httpx.AsyncClient`(시간 제한 120초)를 만들고, 테스트에서는 주입한 클라이언트를 쓴다. protobuf 숫자(double)는 정수로 떨어지면 int 로 되돌린다.
 - `responder.build_responder_tools` 는 호출마다 유효 기준 주를 계산한다(도구를 만들 때 디스크를 읽지 않음). 작업별 결과 수집은 `responder.task_results()`(contextvars)로 서버가 연다. 지시문은 유통사 담당자 문장 틀(`cpfr.retailer.planner.REQUEST_TEMPLATE`)의 `all`/`any` 를 인자 생략으로 읽도록 짝을 맞췄고, "13 weeks" 를 적어 두었다. 한쪽을 바꾸면 다른 쪽도 바꾼다.
-- `server` 는 a2a-sdk `DefaultRequestHandler` + 직접 만든 `ResponderExecutor` + ADK `InMemoryRunner` 하나다. 상대가 하나라 요청자별 격리 장치는 없고, ADK 세션은 A2A 대화 번호별이다. 취소는 받지 않는다(실행 중 취소는 실패로 끝남). 인자 정규화는 `policy._parse_upc`·`_parse_date` 를 그대로 쓴다.
+- `server` 는 a2a-sdk `DefaultRequestHandler` + 직접 만든 `ResponderExecutor` + ADK `InMemoryRunner` 하나다. 상대가 하나라 요청자별 격리 장치는 없고, ADK 세션은 A2A 대화 번호별이다. 취소는 받지 않는다(취소 호출은 `TaskNotCancelableError` 로 오류가 되고, 실행 중인 작업은 그대로 계속된다). 인자 정규화는 `policy.parse_upc`·`parse_date` 를 그대로 쓴다. 담당자 도구(`tools`)의 `_plain`·`_records` 를 응대 모듈에 복제해 둔 것은 의도다(응대 에이전트가 원시 데이터 도구 모듈에 기대지 않게).
 - `agent.build_agent` 는 모델을 부르지 않고 에이전트 객체만 만든다. `agent_from_env` 는 `CPFR_RETAILER_URL`·`CPFR_RETAILER_TOKEN` 이 없으면 `RuntimeError` 다.
 
 ## 테스트

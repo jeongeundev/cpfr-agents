@@ -216,7 +216,7 @@ def build_tools(
             limit = store.as_of or store.last_week
             if any(day > limit for day in days.values()):
                 return None, f"start and end must not be after the as-of week {limit.isoformat()}"
-        text =REQUEST_TEMPLATE.format(
+        text = REQUEST_TEMPLATE.format(
             request=request,
             upcs=upcs_text,
             category=category_text,
