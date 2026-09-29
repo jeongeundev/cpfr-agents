@@ -21,7 +21,7 @@ SCAN_DIRS = [
 FORBIDDEN_MODULES = {"cpfr.retailer"} | {f"cpfr.data.{m}" for m in ("inject", "backtest", "owners", "build", "fetch")}
 FORBIDDEN_PATH_PARTS = {"raw", "retailer"}
 FORBIDDEN_PATH_STRINGS = ("data/raw", "data/retailer")
-KNOWN_MODULES = {"store", "tools", "agent"}
+KNOWN_MODULES = {"store", "tools", "agent", "policy", "audit", "responder", "server"}
 
 
 def check_manufacturer_source(source: str, package: str) -> list[str]:

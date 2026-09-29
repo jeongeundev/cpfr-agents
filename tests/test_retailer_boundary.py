@@ -1,8 +1,8 @@
-"""Static boundary check: retailer agent code never imports evaluator/builder modules or
-references another owner's (or raw) data paths.
+"""Static boundary check: retailer agent code never imports manufacturer or evaluator/builder
+modules, or references another owner's (or raw) data paths.
 
-Every .py under src/cpfr/retailer/ and agents/retailer/ is parsed with ast, so new modules are
-checked automatically.
+Every .py under src/cpfr/retailer/, agents/retailer/ and agents/retailer_planner/ is parsed with
+ast, so new modules are checked automatically.
 """
 
 import ast
@@ -14,11 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 SCAN_DIRS = [
     (ROOT / "src" / "cpfr" / "retailer", "cpfr.retailer"),
     (ROOT / "agents" / "retailer", "agents.retailer"),
+    (ROOT / "agents" / "retailer_planner", "agents.retailer_planner"),
 ]
-FORBIDDEN_MODULES = {f"cpfr.data.{m}" for m in ("inject", "backtest", "owners", "build", "fetch")}
+FORBIDDEN_MODULES = {"cpfr.manufacturer"} | {f"cpfr.data.{m}" for m in ("inject", "backtest", "owners", "build", "fetch")}
 FORBIDDEN_PATH_PARTS = {"raw", "manufacturer"}
 FORBIDDEN_PATH_STRINGS = ("data/raw", "data/manufacturer")
-KNOWN_MODULES = {"store", "policy", "audit", "tools", "agent", "approvals", "server"}
+KNOWN_MODULES = {"store", "policy", "audit", "tools", "agent", "approvals", "server", "planner"}
 
 
 def _resolve_relative(package: str, level: int, module: str | None) -> str:
@@ -105,6 +106,7 @@ def test_walk_finds_known_modules():
     retailer_stems = {p.stem for p, _ in files if (ROOT / "src" / "cpfr" / "retailer") in p.parents}
     assert KNOWN_MODULES <= retailer_stems
     assert ROOT / "agents" / "retailer" / "agent.py" in {p for p, _ in files}
+    assert ROOT / "agents" / "retailer_planner" / "agent.py" in {p for p, _ in files}
 
 
 @pytest.mark.parametrize("path,package", _scanned_files(), ids=lambda v: str(v))
@@ -113,6 +115,12 @@ def test_module_respects_boundary(path, package):
 
 
 FORBIDDEN_SNIPPETS = [
+    "import cpfr.manufacturer",
+    "from cpfr.manufacturer import tools",
+    "from cpfr.manufacturer.policy import decide",
+    "from cpfr import manufacturer",
+    "from ..manufacturer.store import ManufacturerStore",
+    "import importlib\nimportlib.import_module('cpfr.manufacturer.store')",
     "import cpfr.data.inject",
     "import cpfr.data.backtest as bt",
     "import cpfr.data.owners.sub",
