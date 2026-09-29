@@ -115,3 +115,23 @@ def test_missing_manufacturer_dir_fails(tmp_path):
     with pytest.raises(Exception):
         ManufacturerStore(tmp_path).products()
     assert list(tmp_path.iterdir()) == []
+
+
+def test_last_week_is_latest_shipment_week_regardless_of_as_of(mfr_dir):
+    assert ManufacturerStore(mfr_dir).last_week == WEEKS[-1].date()
+    assert ManufacturerStore(mfr_dir, AS_OF).last_week == WEEKS[-1].date()
+    assert ManufacturerStore(mfr_dir, WEEKS[0].date()).last_week == WEEKS[-1].date()
+    assert isinstance(ManufacturerStore(mfr_dir).last_week, dt.date)
+
+
+def test_policy_uses_last_shipment_week_when_as_of_is_none(mfr_dir):
+    from cpfr.manufacturer import policy
+
+    store = ManufacturerStore(mfr_dir)
+    effective = store.as_of or store.last_week
+    assert effective == WEEKS[-1].date()
+    got = policy.compute(policy.SHIPMENTS, {}, store.shipments(), effective)
+    assert max(_dates(got)) == WEEKS[-1].date()
+    horizon = policy.horizon_end(effective)
+    assert horizon == WEEKS[-1].date() + dt.timedelta(days=91)
+    assert policy.decide(policy.PROMO_PLAN, {"end": str(horizon)}, set(UPCS), horizon) == ("allow", "ok")
