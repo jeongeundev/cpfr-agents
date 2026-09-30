@@ -1,0 +1,96 @@
+"""Multi-origin backtest command: run consensus at every origin, score the saved cells, write results.
+
+`python -m cpfr.evaluation.backtest [data_dir]` writes <data_dir>/evaluation/backtest/{cells.csv,
+summary.json} and prints the summary. Exit 0 when at least one origin is scored, 1 when none is,
+2 when an input file is missing. Only chain-level cell values and aggregates are written.
+"""
+
+import datetime as dt
+import json
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+from cpfr.evaluation.metrics import actual_at, actuals, is_promo, origins, score, shipment_rounding
+from cpfr.evaluation.runner import MANUFACTURER, MANUFACTURER_FILES, run_origin
+from cpfr.retailer.forecast import HORIZON_WEEKS
+
+STEP_WEEKS = 13
+RAW = "raw/transactions.parquet"
+INPUTS = [RAW, "retailer/retailer.duckdb", *(f"manufacturer/{name}" for name in MANUFACTURER_FILES)]
+COLUMNS = ["as_of", "upc", "week_end_date", "actual", "retailer", "manufacturer", "consensus", "naive",
+           "source", "flagged", "promo"]
+
+
+def _cells(results: list[dict], pos: pd.DataFrame, kellogg: list[int], plan: pd.DataFrame) -> pd.DataFrame:
+    """cells.csv rows (before formatting) for the completed origins, sorted by (as_of, upc, week)."""
+    rows = [
+        {"as_of": r["as_of"], "upc": int(c["upc"]), "week_end_date": c["week_end_date"],
+         "retailer": float(c["retailer_forecast"]), "manufacturer": float(c["manufacturer_forecast"]),
+         "consensus": float(c["consensus"]), "source": c["source"], "flagged": bool(c["flagged"])}
+        for r in results if r["status"] == "completed" for c in r["cells"]
+    ]
+    cells = pd.DataFrame(rows, columns=["as_of", "upc", "week_end_date", "retailer", "manufacturer",
+                                        "consensus", "source", "flagged"])
+    cells = cells.sort_values(["as_of", "upc", "week_end_date"], kind="stable").reset_index(drop=True)
+    actual = actuals(pos, kellogg)
+    cells["actual"] = actual_at(actual, cells)
+    cells["naive"] = actual_at(actual, pd.DataFrame({"upc": cells.upc, "week_end_date": cells.as_of}))
+    cells["promo"] = is_promo(plan, cells)
+    return cells[COLUMNS]
+
+
+def _write_csv(cells: pd.DataFrame, path: Path) -> None:
+    out = cells.astype({"upc": int, "actual": int, "naive": int})
+    for col in ("flagged", "promo"):
+        out[col] = out[col].map({True: "true", False: "false"})
+    out.to_csv(path, index=False, lineterminator="\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    data_dir = Path(args[0]) if args else Path("data")
+    missing = [name for name in INPUTS if not (data_dir / name).exists()]
+    if missing:
+        for name in missing:
+            print(f"missing input: {data_dir / name}", file=sys.stderr)
+        return 2
+
+    pos = pd.read_parquet(data_dir / RAW, columns=["week_end_date", "upc", "units"])
+    manufacturer = data_dir / "manufacturer"
+    kellogg = sorted(int(u) for u in pd.read_parquet(manufacturer / "products.parquet").upc)
+    plan = pd.read_parquet(manufacturer / "promo_plan.parquet")
+    shipments = pd.read_parquet(manufacturer / "shipments.parquet")
+
+    results = [run_origin(data_dir, t) for t in origins(pos)]
+    cells = _cells(results, pos, kellogg, plan)
+    scored = sum(r["status"] == "completed" for r in results)
+    summary = {
+        "created_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+        "manufacturer": MANUFACTURER,
+        "horizon_weeks": HORIZON_WEEKS,
+        "step_weeks": STEP_WEEKS,
+        "origins": [
+            {"as_of": r["as_of"], "status": r["status"], "reason": r["reason"],
+             "delivered": r["delivered"], "cells": len(r["cells"])}
+            for r in results
+        ],
+        "scored_origins": scored,
+        "aborted_origins": len(results) - scored,
+        "cells": len(cells),
+        **score(cells),
+        "shipment_rounding": shipment_rounding(shipments, actuals(pos, kellogg)),
+    }
+
+    out = data_dir / "evaluation" / "backtest"
+    out.mkdir(parents=True, exist_ok=True)
+    _write_csv(cells, out / "cells.csv")
+    text = json.dumps(summary, ensure_ascii=False, indent=2)
+    (out / "summary.json").write_text(text + "\n", encoding="utf-8")
+    print(text)
+    return 0 if scored else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
