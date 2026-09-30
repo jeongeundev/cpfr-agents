@@ -54,7 +54,7 @@
 - 같은 요청자가 같은 대화 번호로 작업 둘을 동시에 보내면 두 작업이 ADK 세션 하나를 나눠 써 모델 대화 기록이 섞일 수 있다. 결과 표와 승인 기록은 작업마다 따로라 섞이지 않고, 다른 요청자와는 섞이지 않는다.
 - 재개 중 한 기록의 내보내기가 실패하면 그 작업의 나머지 approved 기록은 내보내지 않는다(작업은 실패로 끝나고 기록은 approved 로 남는다).
 - `planner.build_tools` 의 `_exchange(part)` 가 A2A 클라이언트 한 벌이다. `ask_manufacturer` 는 텍스트 조각, 합의 전송(`_push`)은 데이터 조각 하나를 이것으로 보낸다. `planner` 는 `consensus` 를 모듈 수준에서 import 하고 `consensus.run` 에 `ask`·`push` 를 넘긴다. `consensus` 는 `main()` 안에서만 `planner` 를 import 한다(순환 방지).
-- `stockout.estimate(pos, upcs, as_of)` 는 먼저 (매장, 상품, 주)당 첫 행만 남긴다(매장 번호 중복 두 곳). 칸 (s, u, w) 의 값은 w 이하의 행만으로 정해지고, 공백이 나중에 끝나는지는 보지 않는다. 한도 `MAX_GAP_WEEKS = 4` 는 평가가 import 해 결과에 적는다. 후보 칸은 직전 행이 항상 기준선 창 안에 있어 기준선이 사실상 null 이 되지 않는다.
+- `stockout.estimate(pos, upcs, as_of)` 는 먼저 (매장, 상품, 주)당 첫 행만 남긴다(매장 번호 중복 두 곳). 칸 (s, u, w) 의 값은 w 이하의 행만으로 정해지고, 공백이 나중에 끝나는지는 보지 않는다. 한도 `MAX_GAP_WEEKS = 4` 는 평가가 import 해 결과에 적는다. 후보 칸은 직전 행(w − 28일 ~ w − 7일)이 항상 기준선 창(w − 91일 ~ w − 7일) 안에 있어 구조상 기준선이 null 이 되지 않는다.
 - `forecast.forecast` 는 `upcs` 에 있고 최근 창에 행이 있는 UPC 만 예측한다. 예측 주 칸 집합 검사는 `consensus` 가 한다.
 - `agent.build_agent` 는 모델을 부르지 않고 에이전트 객체만 만든다. `model` 에 문자열 대신 ADK `BaseLlm` 을 줄 수 있다(테스트의 가짜 모델). 지시문에는 제조사 문장 틀의 `all`/`any` 를 인자 생략으로 읽으라는 문장이 있다. `cpfr.manufacturer.tools.REQUEST_TEMPLATE` 과 짝이므로 한쪽을 바꾸면 다른 쪽도 바꾼다. 지시문은 요청자 이름만 `str.format` 으로 넣고 중괄호를 남기지 않는다(ADK 가 `{이름}` 을 상태 치환으로 읽는다).
 

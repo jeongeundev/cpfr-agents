@@ -161,6 +161,8 @@ def test_columns_sort_and_dtypes():
     assert set(result.weeks_missing) == {1, 2}
     for col in ("baseline", "chain_ratio", "estimate"):
         assert result[col].dtype.kind == "f"
+    # every store is out in weeks 2 and 3, so no other store sold: chain ratio falls back to 1.0
+    assert (result.chain_ratio == 1.0).all()
 
 
 def test_empty_results():
