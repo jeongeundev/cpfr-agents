@@ -25,7 +25,7 @@ data/raw/transactions  ──cpfr.data.backtest.split──▶ (학습 구간, �
 | `cpfr.data.owners` | 원본에서 각 조직이 소유할 데이터를 잘라내거나 파생 | `data/raw/` 의 DataFrame 을 입력으로 받음 |
 | `cpfr.data.build` | `owners` 를 호출해 두 조직의 저장소를 파일로 씀 | `owners` → `data/retailer/`, `data/manufacturer/` |
 | `cpfr.data.backtest` | 마지막 N주를 가려 학습·가림 구간으로 나눔 | POS DataFrame 입력 |
-| `cpfr.data.inject` | 실데이터에 알려진 효과(프로모션 lift, 결품)를 심고 정답을 따로 돌려줌 | POS DataFrame 입력 |
+| `cpfr.data.inject` | 실데이터에 알려진 효과(체인 판촉 주 — 실제 캠페인 주 모양 복사, 결품)를 심고 정답을 따로 돌려줌 | POS DataFrame 입력 |
 | `cpfr.retailer.store` | 유통사 DB 읽기 전용 조회. 기준 주 이하 행만 SQL 에서 읽음 | `data/retailer/retailer.duckdb` → DataFrame |
 | `cpfr.retailer.policy` | 반출 정책. `decide`(POS 없이 판정)와 `compute`(가림 계산) | 순수 함수. DataFrame 입력 |
 | `cpfr.retailer.audit` | 판정 한 건을 JSON 한 줄로 추가 | → `data/retailer/audit.jsonl` |
@@ -152,7 +152,7 @@ run_consensus(담당자 에이전트 도구) 또는 python -m cpfr.retailer.cons
 
 ## 계획된 구성
 
-전체 범위는 다음 흐름을 목표로 한다. 1·2 는 두 방향 모두 구현됐다(두 조직의 반출 정책, 유통사 쪽 ③ 승인 대기·재개, 방향마다 토큰 인증). 3 은 단순한 결정론적 예측 모델(기준선 + 판촉 종류별 배수)과 고정 규칙으로 구현됐다. 4 는 백테스트(여러 시점, 앞 구간에서 조정값 고르기, `cpfr.evaluation`, 결과는 `docs/evaluation.md`)만 구현됐고 주입 truth 채점은 아직 없다. 에이전트는 ADK + Gemini, 조직 간 통신은 a2a-sdk 위의 A2A 다(결정 0004, 0005, 0006). 제조사 저장소를 BigQuery 로 옮길지는 정하지 않았다.
+전체 범위는 다음 흐름을 목표로 한다. 1·2 는 두 방향 모두 구현됐다(두 조직의 반출 정책, 유통사 쪽 ③ 승인 대기·재개, 방향마다 토큰 인증). 3 은 단순한 결정론적 예측 모델(기준선 + 판촉 종류별 배수)과 고정 규칙으로 구현됐다. 4 는 백테스트(여러 시점, 앞 구간에서 조정값 고르기)와 판촉 효과 주입 되찾기(`cpfr.evaluation`, 결과는 `docs/evaluation.md`)가 구현됐고 결품 주입 채점은 아직 없다. 에이전트는 ADK + Gemini, 조직 간 통신은 a2a-sdk 위의 A2A 다(결정 0004, 0005, 0006). 제조사 저장소를 BigQuery 로 옮길지는 정하지 않았다.
 
 1. 조직마다 에이전트가 하나씩 뜨고, 자기 저장소만 읽는다.
 2. 상대 조직의 요청은 결정론적 반출 정책 코드를 먼저 통과한다. 통과한 결과만 요청을 처리하는 LLM 의 컨텍스트에 들어간다. 승인이 필요한 요청은 소유자의 승인을 기다리는 상태로 멈춘다.
