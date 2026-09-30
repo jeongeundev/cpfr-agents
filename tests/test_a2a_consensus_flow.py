@@ -26,6 +26,7 @@ from test_a2a_reverse_flow import _TEMPLATE_RE, TOKEN, TOKENS, URL, answer_templ
 from test_retailer_consensus import retailer_values
 
 from cpfr.manufacturer import audit as m_audit
+from cpfr.manufacturer import forecast as m_forecast
 from cpfr.manufacturer import server
 from cpfr.retailer import audit as r_audit
 from cpfr.retailer import planner
@@ -95,6 +96,14 @@ def write_manufacturer(data_dir, base: dict[int, int], future_plan: dict):
     pd.DataFrame(
         plan, columns=["upc", "week_end_date", "feature_share", "display_share", "tpr_share", "avg_discount"]
     ).to_parquet(out / "promo_plan.parquet")
+
+
+@pytest.fixture(autouse=True)
+def manufacturer_current_model(monkeypatch):
+    """manufacturer_expected assumes the manufacturer switch constants of decision 0009."""
+    monkeypatch.setattr(m_forecast, "LIFT_BASE", "current")
+    monkeypatch.setattr(m_forecast, "POST_PROMO", False)
+    monkeypatch.setattr(m_forecast, "LEVEL_WEIGHT", 0.0)
 
 
 def manufacturer_expected(base, promo):
