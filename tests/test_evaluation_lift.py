@@ -16,7 +16,15 @@ import pytest
 from cpfr.data import inject, owners
 from cpfr.evaluation import lift
 from cpfr.evaluation.metrics import DEV_END
+from cpfr.retailer import forecast as retailer_forecast
 from cpfr.retailer.store import POS_COLUMNS, RetailerStore
+
+
+@pytest.fixture(autouse=True)
+def current_retailer_model(monkeypatch):
+    """Pin the retailer level blend off (the decision 0009 model) so hand-computed numbers hold."""
+    monkeypatch.setattr(retailer_forecast, "LEVEL_WEIGHT", 0.0)
+
 
 WEEKS = pd.date_range("2010-10-01", periods=20, freq="7D")  # WEEKS[13] == DEV_END
 STORES = [101, 102, 103, 104, 105, 106]

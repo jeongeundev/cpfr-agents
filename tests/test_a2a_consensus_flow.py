@@ -28,7 +28,15 @@ from test_retailer_consensus import retailer_values
 from cpfr.manufacturer import audit as m_audit
 from cpfr.manufacturer import server
 from cpfr.retailer import audit as r_audit
+from cpfr.retailer import forecast as retailer_forecast
 from cpfr.retailer import planner
+
+
+@pytest.fixture(autouse=True)
+def current_retailer_model(monkeypatch):
+    """Pin the retailer level blend off (the decision 0009 model) so hand-computed numbers hold."""
+    monkeypatch.setattr(retailer_forecast, "LEVEL_WEIGHT", 0.0)
+
 
 NAME = "KELLOGG"
 OWN = (1001, 1002)
