@@ -183,6 +183,17 @@ uv run python -m cpfr.evaluation.lift   # 종료 코드 0 완료, 1 어느 조�
 - Kellogg 조용한 주 99개 × 배수 2개를 하나씩 심어 채점한다. 10초 남짓 걸린다.
 - 결과: `data/evaluation/lift/events.csv`(사건별 값), `summary.json`(지표, 표준 출력에도 같은 내용). 실행마다 덮어쓴다. 커밋하지 않는다. 문서에는 집계만 옮긴다(`docs/evaluation.md`).
 
+## 평가 실행(결품 되찾기)
+
+`data/raw/` 만 있으면 된다(조직 저장소를 읽지 않는다). 서버·환경 변수·Gemini 키가 필요 없다.
+
+```bash
+uv run python -m cpfr.evaluation.stockout   # 종료 코드 0 완료, 1 어느 종류든 채점된 공백 없음, 2 원본 파일 없음
+```
+
+- 매장 한 곳 결품 400개와 여러 매장 결품 100개를 하나씩 심어 유통사 결품 추정을 채점한다. 40초 남짓 걸린다.
+- 결과: `data/evaluation/stockout/gaps.csv`(공백별 값, 매장 번호 포함), `summary.json`(지표·모양 비교, 표준 출력에도 같은 내용). 실행마다 덮어쓴다. 커밋하지 않는다. 문서에는 집계만 옮긴다(`docs/evaluation.md`).
+
 ## 환경 변수
 
 | 이름 | 필수 | 뜻 |

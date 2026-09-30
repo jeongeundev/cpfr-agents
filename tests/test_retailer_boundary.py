@@ -21,7 +21,7 @@ SCAN_DIRS = [
 FORBIDDEN_MODULES = {"cpfr.manufacturer", "cpfr.evaluation"} | {f"cpfr.data.{m}" for m in ("inject", "backtest", "owners", "build", "fetch")}
 FORBIDDEN_PATH_PARTS = {"raw", "manufacturer"}
 FORBIDDEN_PATH_STRINGS = ("data/raw", "data/manufacturer")
-KNOWN_MODULES = {"store", "policy", "audit", "tools", "agent", "approvals", "server", "planner", "forecast", "consensus"}
+KNOWN_MODULES = {"store", "policy", "audit", "tools", "agent", "approvals", "server", "planner", "forecast", "consensus", "stockout"}
 # The retailer server also answers competing manufacturers, so the modules that serve requests
 # must not reach the consensus folder (Kellogg numbers) at all: not by import, not by path.
 RESPONDER_MODULES = ("server", "tools", "agent", "policy", "store", "audit", "approvals")
@@ -227,6 +227,62 @@ def test_consensus_checker_passes_clean_module():
         "    return Path(data_dir) / 'retailer' / 'retailer.duckdb'\n"
     )
     assert check_no_consensus(source) == []
+
+
+STOCKOUT_MODULE = "cpfr.retailer.stockout"
+
+
+def check_no_stockout(source: str, package: str) -> list[str]:
+    """Flag any import of the staff-side stockout module (absolute, relative or dynamic)."""
+    return check_source(
+        source, package, forbidden_modules={STOCKOUT_MODULE}, forbidden_path_parts=set(), forbidden_path_strings=()
+    )
+
+
+def _responder_files_with_package() -> list[tuple[Path, str]]:
+    responders = set(_responder_files())
+    return [(p, pkg) for p, pkg in _scanned_files() if p in responders]
+
+
+def test_responder_package_list_covers_responder_files():
+    assert {p for p, _ in _responder_files_with_package()} == set(_responder_files())
+
+
+@pytest.mark.parametrize("path,package", _responder_files_with_package(), ids=lambda v: str(v))
+def test_responder_never_imports_stockout(path, package):
+    # The responder server also answers competing manufacturers; store-level stockout
+    # estimates are a retailer staff-side tool only.
+    assert check_no_stockout(path.read_text(encoding="utf-8"), package) == []
+
+
+STOCKOUT_SNIPPETS = [
+    "import cpfr.retailer.stockout",
+    "import cpfr.retailer.stockout as s",
+    "from cpfr.retailer import stockout",
+    "from cpfr.retailer import stockout as s",
+    "from cpfr.retailer.stockout import estimate",
+    "from . import stockout",
+    "from .stockout import estimate, MAX_GAP_WEEKS",
+    "from ..retailer import stockout",
+    "import importlib\nimportlib.import_module('cpfr.retailer.stockout')",
+    "__import__('cpfr.retailer.stockout')",
+]
+
+
+@pytest.mark.parametrize("snippet", STOCKOUT_SNIPPETS)
+def test_stockout_checker_flags_forbidden_pattern(snippet):
+    assert check_no_stockout(snippet + "\n", "cpfr.retailer") != []
+
+
+def test_stockout_checker_passes_clean_module():
+    source = (
+        "from cpfr.retailer import audit, policy\n"
+        "from cpfr.retailer.store import RetailerStore\n"
+        "from . import forecast\n"
+        "def stockout_free(x):\n"
+        "    return x\n"
+    )
+    assert check_no_stockout(source, "cpfr.retailer") == []
 
 
 def test_promo_threshold_matches_manufacturer_value():

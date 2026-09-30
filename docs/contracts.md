@@ -279,12 +279,17 @@
 - 출력: `out` 은 입력과 같은 행 수·dtype 의 새 POS(입력 불변). `truth` 는 한 행, 컬럼 정확히 `upc, week_end_date, lift, realized_lift, units_before, units_after, template_week`.
 - 오류: (upc, week) 가 `eligible_weeks` 에 없거나 그 상품에 캠페인 주가 없으면 `ValueError`.
 
-**`cpfr.data.inject.stockouts(pos, upcs, n_runs, run_weeks, seed) -> (out, truth)`**
-- 입력: POS DataFrame, 대상 UPC 목록, 결품 구간 수, 구간 길이(주), seed.
-- 출력: `out` 은 결품 행을 지운 POS(인덱스 재부여). `truth` 는 `store_num, upc, week_end_date, run` 컬럼. `run` 은 0부터 시작하는 구간 번호.
-- 조건에 맞는 (매장, 상품) 쌍이 모자라면 오류 없이 더 적은 구간을 돌려준다. 호출자는 `truth.run.nunique()` 로 실제 개수를 확인해야 한다.
+**`cpfr.data.inject.stockout(pos, upc, runs) -> (out, truth)`**
+- 입력: POS DataFrame, 상품 하나, `(store_num, start_week, weeks)` 목록. 매장마다 `start_week` 부터 7일 간격 `weeks` 개 주의 행을 지운다. 무작위성이 없다.
+- 출력: `out` 은 그 행만 뺀 POS(인덱스 재부여, 컬럼·dtype 같음, 입력 불변). `truth` 는 지운 행마다 한 행, 컬럼 정확히 `store_num, upc, week_end_date, units, promo`(`promo` 는 원래 행의 세 표시 중 하나라도 0이 아니면 True), `(store_num, week_end_date)` 순.
+- 오류: 지울 행이 없음, 같은 매장이 두 번, `weeks < 1` 이면 `ValueError`.
 
 `truth` 와 `holdout` 은 에이전트에게 넘기지 않는다.
+
+**`cpfr.retailer.stockout.estimate(pos, upcs, as_of) -> DataFrame`**(유통사 직원 쪽, 응대 쪽 모듈과 `agents/retailer/` 는 import 하지 않음)
+- 입력: `RetailerStore.pos` 모양의 POS, 대상 UPC, 기준 날짜(`week_end_date` ≤ `as_of` 행만 씀). 순수 함수, 디스크를 읽지 않는다. 먼저 (`store_num`, `upc`, `week_end_date`)마다 첫 행만 남긴다.
+- 출력: 결품 후보 칸마다 한 행, 컬럼 정확히 `store_num, upc, week_end_date, weeks_missing, baseline, chain_ratio, estimate`, `(upc, week_end_date, store_num)` 순. `weeks_missing` 은 int(1~`MAX_GAP_WEEKS`), 나머지는 반올림 없는 float. 기준선이 없으면 `baseline`·`estimate` null. 후보가 없으면 같은 컬럼의 빈 프레임. 규칙은 `docs/business-rules.md` "유통사 결품 추정".
+- 상수 `MAX_GAP_WEEKS = 4`. 칸 (s, u, w) 의 값은 w 이하의 행만으로 정해진다.
 
 **`cpfr.evaluation`**(평가자 전용, 조직 코드는 import 하지 않음)
 - `metrics.origins(pos) -> list[date]`: 가림 구간 첫 주 − 7일부터 91일 간격, 시점 ≥ 첫 주 + 84일, 오름차순. 주 수가 모자라면 빈 목록.
@@ -297,6 +302,8 @@
 
 - `lift`(판촉 효과 되찾기): 상수 `LIFTS = (1.5, 3.0)`, `SEED = 0`(사건 순번을 더해 seed 로 씀). `event_list(pos, upcs)` 는 조용한 주 중 기준 주(사건 주 − 7일) ≥ 원본 첫 주 + `MIN_HISTORY_DAYS`, 사건 주 ≤ 원본 마지막 주 − 7일인 것. `own_rows` 는 Kellogg 행과 원본 마지막 주 행만 남긴다(출고 끝 주 보존, 결과는 전체 거래와 같음). `retailer_pos` 는 주입된 거래를 매장·상품과 `RetailerStore` 조회와 같은 왼쪽 조인으로 붙인다(매장 번호 중복까지 그대로). 세 추정(유통사 ① → 유통사 예측 기준선, 제조사 출고·계획 → 제조사 예측 기준선, 매장 단위 참고)은 모두 기준 주 기준이고 사건 주는 기준선에 들어가지 않는다. 채점 못함 이유 값 집합은 정확히 `no_baseline`, `zero_baseline`, `not_observed`(이 순서로 앞의 것). 백테스트와 달리 두 조직 예측 함수를 직접 부른다(합의 기록에 판촉 주 기준선이 없음).
 
+- `stockout`(결품 되찾기): 상수 `SEED = 0`, `LOW_RATIO = 0.75`, `EVENTS = {"single_random": 200, "single_low": 200, "multi": 100}`, `MAX_DRAWS = 10000`, 사건 종류 값 집합 정확히 `single_random`, `single_low`, `multi`. 세 종류를 이 순서로 `default_rng(SEED)` 하나에서 뽑는다. 한 사건에 `MAX_DRAWS` 번 안에 못 찾으면 그 종류는 멈추고 만든 수를 `events` 에 적는다. 한 종류 안에서 지운 칸은 겹치지 않는다(겹치면 사건 전체를 다시 뽑음). 사건마다 원본에 하나만 `inject.stockout` 으로 심고, `lift.retailer_pos` 로 만든 유통사 POS 에 `cpfr.retailer.stockout.estimate` 를 사건의 가장 늦게 지운 주로 부른다. 심은 칸이 결과에 없으면 예외로 명령을 멈춘다. 방식 `chain_adjusted`(= `estimate`), `store_baseline`(= `baseline`). 채점 못함 이유 값 집합은 정확히 `no_baseline`(공백의 한 칸이라도 기준선 없음).
+
 **평가 결과 파일 — `<data_dir>/evaluation/backtest/`**(실행마다 덮어씀, 커밋하지 않음)
 
 - `cells.csv`: 컬럼 정확히 `as_of,upc,week_end_date,actual,retailer,manufacturer,consensus,naive,source,flagged,promo`, `(as_of, upc, week_end_date)` 순. 날짜 `YYYY-MM-DD`, `flagged`·`promo` 는 `true`/`false`, `upc`·`actual`·`naive` 정수, 세 예측은 반올림 없는 실수. 체인 합계 칸 값만 있다.
@@ -306,6 +313,14 @@
 
 - `events.csv`: 컬럼 정확히 `lift,upc,week_end_date,period,template_week,units_before,units_after,realized_lift,retailer,manufacturer,store_level,retailer_reason,manufacturer_reason,store_level_reason`, `(lift, upc, week_end_date)` 순. `period` 는 `dev`/`test`(`DEV_END` 기준). 세 추정값은 반올림 없는 실수, 채점 못하면 빈 칸. `*_reason` 은 채점했으면 빈 칸. 체인 합계 값과 추정값만 있다.
 - `summary.json`: 키 정확히 `created_at`, `manufacturer`, `lifts`, `seed`, `events`, `dev_end`, `by_lift`. `by_lift` 는 `"1.5"`·`"3.0"` → `{overall, by_period: {dev, test}}`, 그룹 = `{events, retailer, manufacturer, store_level}`, 지표 = `{scored, unscored: {no_baseline, zero_baseline, not_observed}, median_estimate, median_realized, median_error, median_abs_error}`(채점 0이면 중앙값 null). 반올림하지 않는다. `created_at` 을 빼면 같은 입력에 같은 내용이다.
+
+**평가 결과 파일 — `<data_dir>/evaluation/stockout/`**(실행마다 덮어씀, 커밋하지 않음. 매장 번호가 있다)
+
+- `gaps.csv`: 공백마다 한 행, 컬럼 정확히 `kind,event,store_num,upc,start_week,weeks,period,promo,truth,chain_adjusted,store_baseline,reason`, `(kind, event, store_num)` 순(`kind` 는 문자열 순). `event` 는 종류 안 0부터의 번호, 날짜 `YYYY-MM-DD`, `period` 는 `dev`/`test`(시작 주 ≤ `DEV_END` 면 dev), `promo` 는 `promo`/`regular`(지운 칸 중 하나라도 원래 판촉 행이면 promo), `truth` 는 지운 `units` 합. 추정값은 반올림 없는 실수, 채점 못하면 빈 칸. `reason` 은 채점했으면 빈 칸.
+- `summary.json`: 키 정확히 `created_at`, `manufacturer`, `seed`, `low_ratio`, `max_gap_weeks`(`cpfr.retailer.stockout.MAX_GAP_WEEKS`), `dev_end`, `requested`, `events`(종류 → 수), `by_kind`, `shape`.
+  - `by_kind`: 종류 → `{gap: {overall, by_period: {dev, test}, by_promo: {promo, regular}}, event: {overall, by_period: {dev, test}}}`. 집단 = `{count, chain_adjusted, store_baseline}`(`count = scored + unscored.no_baseline`), 지표 = `{scored, unscored: {no_baseline}, truth_units, wape, bias, median_error}`. `wape` = Σ|추정 − 정답| ÷ Σ정답, `bias` = Σ(추정 − 정답) ÷ Σ정답, `median_error` 는 정답 > 0 인 것의 (추정 ÷ 정답 − 1) 중앙값. 채점된 것이 없으면 모두 null, Σ정답 = 0 이면 `wape`·`bias` null. 빈 집단도 키가 있다.
+  - `shape`: 그룹 `real_kellogg`(원본 Kellogg 공백 전부, 길이 제한 없음), `real_cereal_multi`(여러 매장 템플릿), `single_random`, `single_low`, `multi` → `{gaps, events, length: {"1","2","3","4","5+"}, stores_per_event: {"1"…"5","6+"}, prev_ratio: {count, median, q25, q75}, msa_per_event: {median, max}}`. 사건은 같은 상품·같은 시작 주로 묶는다. MSA 는 `stores.parquet` 의 첫 행.
+  - 반올림하지 않는다. `created_at` 을 빼면 같은 입력에 같은 내용이다.
 
 ## 명령행
 
@@ -322,4 +337,5 @@
 | `python -m cpfr.evaluation.backtest [DATA_DIR]` | `DATA_DIR/raw/transactions.parquet`, `DATA_DIR/retailer/retailer.duckdb`, `DATA_DIR/manufacturer/{products,shipments,promo_plan}.parquet`. 환경 변수·Gemini 키 불필요 | `DATA_DIR/evaluation/backtest/{cells.csv,summary.json}`, 표준 출력에 summary JSON | 채점 시점이 하나 이상이면 0, 모두 중단이거나 시점이 없으면 1(파일은 씀), 입력 파일이 없으면 2(표준 오류에 `missing input: <경로>`) |
 | `python -m cpfr.evaluation.tune [DATA_DIR]` | backtest 와 같음 | `DATA_DIR/evaluation/tune/summary.json`(키 정확히 `created_at`, `manufacturer`, `dev_end`, `origins`(앞 구간 시점만), `candidates`(N 오름차순, 원소 키 `baseline_weeks, scored_origins, aborted_origins, cells, overall, by_source`), `chosen: {retailer, manufacturer}`), 표준 출력에 같은 JSON. 두 조직 `BASELINE_WEEKS` 를 후보마다 실행 중에만 바꿔 끼우고 되돌린다. 뒤 구간 시점은 실행하지 않는다 | 두 조직 모두 고르면 0, 어느 쪽이든 null 이면 1(파일은 씀), 입력 파일이 없으면 2 |
 | `python -m cpfr.evaluation.lift [DATA_DIR]` | `DATA_DIR/raw/{transactions,products,stores}.parquet` 만. 조직 저장소·환경 변수·Gemini 키 불필요 | `DATA_DIR/evaluation/lift/{events.csv,summary.json}`, 표준 출력에 summary JSON | 어느 배수에서든 유통사나 제조사 채점 0이면 1(파일은 씀), 입력 파일이 없으면 2(없는 경로마다 표준 오류 한 줄), 사건 처리 중 예외는 명령 중단 |
+| `python -m cpfr.evaluation.stockout [DATA_DIR]` | `DATA_DIR/raw/{transactions,products,stores}.parquet` 만. 조직 저장소·환경 변수·Gemini 키 불필요 | `DATA_DIR/evaluation/stockout/{gaps.csv,summary.json}`, 표준 출력에 summary JSON | 어느 종류든 채점된 공백이 0이면 1(파일은 씀), 입력 파일이 없으면 2(없는 경로마다 표준 오류 한 줄), 사건 처리 중 예외는 명령 중단 |
 | `adk run agents/retailer_planner` / `adk web agents` | `CPFR_MANUFACTURER_URL`, `CPFR_MANUFACTURER_TOKEN`, `CPFR_MANUFACTURER_NAME`(필수), `CPFR_AS_OF`, `CPFR_DATA_DIR`, `CPFR_MODEL`, Gemini 키 | 유통사 담당자 에이전트와 대화 | 필수 값이 없으면 로드 실패, 제조사 이름이 없는 이름이면 `ValueError` |
