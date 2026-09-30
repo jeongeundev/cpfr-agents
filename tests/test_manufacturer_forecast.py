@@ -66,8 +66,8 @@ def one(frame, week):
 def test_constants():
     assert PROMO_THRESHOLD == 0.5
     assert WINDOW_WEEKS == 13 and HORIZON_WEEKS == 13
-    assert BASELINE_WEEKS in CANDIDATES
-    assert BASELINE_WEEKS == 13  # chosen on the dev origins (python -m cpfr.evaluation.tune)
+    assert BASELINE_WEEKS == 13  # fixed; chosen on the dev origins in decision 0009
+    assert MODULE_SWITCHES in CANDIDATES  # the switches hold a point of the tune grid
 
 
 def test_switch_constants_are_in_range():
