@@ -34,7 +34,7 @@ never enter, also in the per-week bases and the post-promotion factor. Per UPC:
 - forecast week f (as-of + 7 days x k, k = 1..HORIZON_WEEKS): when plan week f is of kind c, lift
   is c's lift; when POST_PROMO is on and f is a post-promotion week (f - 7 days may be the as-of
   week), lift is the post-promotion factor; otherwise 1. The forecast is the current baseline x
-  lift. `lift` is the multiplier applied that week; `promo_planned` says whether f has a plan row.
+  lift. `lift` is the multiplier applied that week; `promo_planned` says whether plan week f is of kind strong or price (post-promotion weeks are False).
 
 BASELINE_WEEKS, LIFT_BASE, POST_PROMO and LEVEL_WEIGHT are read at call time, so an evaluation can
 patch the module attributes.
