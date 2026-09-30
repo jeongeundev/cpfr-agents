@@ -17,6 +17,7 @@ MIN_HISTORY_DAYS = 84
 FORECASTS = ["retailer", "manufacturer", "consensus", "naive"]
 SOURCES = ["average", "manufacturer", "retailer"]
 KEY = ["upc", "week_end_date"]
+DEV_END = date(2010, 12, 31)  # origins on or before this date form the dev (tuning) period
 
 
 def origins(pos: pd.DataFrame) -> list[date]:
@@ -75,16 +76,19 @@ def _group(cells: pd.DataFrame) -> dict:
 
 
 def score(cells: pd.DataFrame) -> dict:
-    """Pooled WAPE/bias of the four forecasts, overall and by promo, source and origin.
+    """Pooled WAPE/bias of the four forecasts, overall and by promo, source, origin and period.
 
     `cells` has the cells.csv columns with `promo` as bool and `as_of` as a YYYY-MM-DD string.
+    Period "dev" is as_of <= DEV_END, "test" the rest.
     """
     promo = cells.promo.astype(bool)
+    dev = cells.as_of.astype(str) <= DEV_END.isoformat()
     return {
         "overall": _group(cells),
         "by_promo": {"promo": _group(cells[promo]), "non_promo": _group(cells[~promo])},
         "by_source": {s: _group(cells[cells.source == s]) for s in SOURCES},
         "by_origin": {str(k): _group(g) for k, g in cells.groupby("as_of", sort=True)},
+        "by_period": {"dev": _group(cells[dev]), "test": _group(cells[~dev])},
     }
 
 

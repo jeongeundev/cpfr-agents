@@ -48,20 +48,31 @@ def _write_csv(cells: pd.DataFrame, path: Path) -> None:
     out.to_csv(path, index=False, lineterminator="\n")
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = sys.argv[1:] if argv is None else argv
-    data_dir = Path(args[0]) if args else Path("data")
+def _missing(data_dir: Path) -> bool:
+    """True (and each missing path on stderr) when any INPUTS file is absent."""
     missing = [name for name in INPUTS if not (data_dir / name).exists()]
-    if missing:
-        for name in missing:
-            print(f"missing input: {data_dir / name}", file=sys.stderr)
-        return 2
+    for name in missing:
+        print(f"missing input: {data_dir / name}", file=sys.stderr)
+    return bool(missing)
 
+
+def _load(data_dir: Path) -> tuple[pd.DataFrame, list[int], pd.DataFrame]:
+    """(raw pos, sorted KELLOGG UPCs, promo plan) for scoring."""
     pos = pd.read_parquet(data_dir / RAW, columns=["week_end_date", "upc", "units"])
     manufacturer = data_dir / "manufacturer"
     kellogg = sorted(int(u) for u in pd.read_parquet(manufacturer / "products.parquet").upc)
     plan = pd.read_parquet(manufacturer / "promo_plan.parquet")
-    shipments = pd.read_parquet(manufacturer / "shipments.parquet")
+    return pos, kellogg, plan
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    data_dir = Path(args[0]) if args else Path("data")
+    if _missing(data_dir):
+        return 2
+
+    pos, kellogg, plan = _load(data_dir)
+    shipments = pd.read_parquet(data_dir / "manufacturer" / "shipments.parquet")
 
     results = [run_origin(data_dir, t) for t in origins(pos)]
     cells = _cells(results, pos, kellogg, plan)

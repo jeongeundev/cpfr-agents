@@ -3,7 +3,7 @@ from datetime import date
 import pandas as pd
 import pytest
 
-from cpfr.evaluation.metrics import actual_at, actuals, is_promo, origins, score, shipment_rounding
+from cpfr.evaluation.metrics import DEV_END, actual_at, actuals, is_promo, origins, score, shipment_rounding
 
 FIRST = pd.Timestamp("2009-01-14")
 
@@ -136,7 +136,7 @@ def test_score_zero_actual_group_is_null():
 
 def test_score_promo_and_source_groups_keep_empty_keys():
     got = score(CELLS)
-    assert set(got) == {"overall", "by_promo", "by_source", "by_origin"}
+    assert set(got) == {"overall", "by_promo", "by_source", "by_origin", "by_period"}
     assert got["by_promo"]["promo"]["cells"] == 1
     assert got["by_promo"]["promo"]["retailer"] == {"wape": pytest.approx(10 / 30), "bias": pytest.approx(-10 / 30)}
     assert got["by_promo"]["non_promo"]["cells"] == 3
@@ -159,6 +159,34 @@ def test_score_empty_input():
     assert got["overall"]["consensus"] == {"wape": None, "bias": None}
     assert set(got["by_promo"]) == {"promo", "non_promo"}
     assert got["by_origin"] == {}
+
+
+def test_score_by_period_splits_at_dev_end_inclusive():
+    assert DEV_END == date(2010, 12, 31)
+    cells = pd.DataFrame(
+        [
+            cell("2010-12-31", 10, 12.0, 8.0, 10.0, 5, "average", False),
+            cell("2010-10-06", 30, 20.0, 36.0, 36.0, 5, "manufacturer", True),
+            cell("2011-01-01", 100, 110.0, 90.0, 100.0, 50, "average", False),
+        ]
+    )
+    got = score(cells)["by_period"]
+    assert set(got) == {"dev", "test"}
+    assert got["dev"]["cells"] == 2
+    assert got["dev"]["retailer"] == {"wape": pytest.approx(12 / 40), "bias": pytest.approx(-8 / 40)}
+    assert got["test"]["cells"] == 1
+    assert got["test"]["manufacturer"] == {"wape": pytest.approx(0.1), "bias": pytest.approx(-0.1)}
+
+
+def test_score_by_period_keeps_empty_keys():
+    got = score(CELLS)["by_period"]  # every CELLS origin is after DEV_END
+    assert got["test"]["cells"] == 4
+    assert got["dev"] == {
+        "cells": 0,
+        **{f: {"wape": None, "bias": None} for f in ["retailer", "manufacturer", "consensus", "naive"]},
+    }
+    empty = score(CELLS.iloc[0:0])["by_period"]
+    assert empty["dev"]["cells"] == 0 and empty["test"]["cells"] == 0
 
 
 def test_score_values_are_plain_python():
