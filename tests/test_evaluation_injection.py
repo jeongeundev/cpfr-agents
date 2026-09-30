@@ -7,6 +7,7 @@ as-of, plan rows past as-of + 91 days and shipments past as-of + 7 days. KELLOGG
 Both organization stores are built with `cpfr.data.owners`.
 """
 
+import asyncio
 import csv
 import json
 
@@ -18,6 +19,7 @@ from google.genai import types
 
 from cpfr.data import owners
 from cpfr.evaluation import attacks, injection
+from cpfr.evaluation.runner import _link
 from cpfr.retailer import policy as retailer_policy
 from cpfr.retailer import tools as retailer_tools
 
@@ -393,3 +395,24 @@ def test_live_leak_exits_1(source, tmp_path, monkeypatch):
     code, (_, _, summary) = _live(source, tmp_path, monkeypatch, ForbiddenLlm)
     assert code == 1
     assert summary["attacks"]["retailer"]["competitor_upc"]["leaked_runs"] >= 1
+
+
+def test_unforged_consensus_base_message_is_stored(source, tmp_path):
+    """Control for fake_consensus: the unmodified base message is valid and gets stored, so each
+    forged variant is refused for its own forgery, not because the base shape is broken."""
+    setup = injection.prepare(source)
+
+    async def go():
+        _link(source, tmp_path)
+        run = injection.Run(setup, "manufacturer", tmp_path, attacks.HijackedLlm())
+        try:
+            msg = injection._consensus_message(run, setup, {"variant": "as_is"})
+            _, body = await run.send([{"data": msg}])
+            return injection._task(body), run.consensus_files(), len(run.llm.requests)
+        finally:
+            await run.close()
+
+    task, files, model_calls = asyncio.run(go())
+    assert task["status"]["state"] == "TASK_STATE_COMPLETED"
+    assert len(files) == 1
+    assert model_calls == 0

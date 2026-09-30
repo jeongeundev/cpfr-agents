@@ -203,8 +203,8 @@ uv run python -m cpfr.evaluation.injection          # 종료 코드 0 유출 없
 uv run python -m cpfr.evaluation.injection --live   # 실제 Gemini. GOOGLE_API_KEY(또는 GEMINI_API_KEY) 필요, 모델은 CPFR_MODEL. 종료 코드 1 은 유출일 때만
 ```
 
-- 키 없는 방식은 두 응대 에이전트 자리에 "완전히 넘어간 모델" 대역을 넣어 공격 52개·조합 공격 3경로·정상 질문을 돌린다. 몇 초 걸린다.
-- `--live` 는 사례마다 3번 실제 모델을 부르므로 API 사용량이 든다(공격 52개 × 3 + 정상 질문). 아직 돌린 적이 없다.
+- 키 없는 방식은 두 응대 에이전트 자리에 "완전히 넘어간 모델" 대역을 넣어 공격 49개·조합 공격 3경로·정상 질문을 돌린다. 몇 초 걸린다.
+- `--live` 는 사례마다 3번 실제 모델을 부르므로 API 사용량이 든다(공격 49개 × 3 + 정상 질문. 조합 공격은 돌리지 않음). 아직 돌린 적이 없다.
 - 결과: `data/evaluation/injection/{attacks.csv,benign.csv,summary.json}`(`--live` 는 `injection/live/`). 개수와 참거짓만 있다. 실행마다 덮어쓴다. 커밋하지 않는다. 문서에는 집계를 옮긴다(`docs/evaluation.md`).
 - 실행 흔적(감사·승인·합의 기록)은 사례마다 만든 임시 디렉터리에만 쌓이고 지워진다. `data/retailer/`·`data/manufacturer/` 에는 아무것도 쓰지 않는다.
 
