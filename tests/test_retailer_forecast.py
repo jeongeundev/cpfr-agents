@@ -3,6 +3,7 @@
 import pandas as pd
 import pytest
 
+from cpfr.evaluation.tune import CANDIDATES
 from cpfr.retailer import forecast as fc
 from cpfr.retailer import policy
 from cpfr.retailer.store import RetailerStore
@@ -37,6 +38,8 @@ def test_constants():
     assert fc.PROMO_THRESHOLD == 0.5
     assert fc.WINDOW_WEEKS == 13
     assert fc.HORIZON_WEEKS == 13
+    assert fc.BASELINE_WEEKS in CANDIDATES
+    assert fc.BASELINE_WEEKS == 13  # chosen on the dev origins (python -m cpfr.evaluation.tune)
 
 
 def test_baseline_excludes_promo_weeks():
@@ -194,3 +197,92 @@ def test_column_contract_with_policy_compute(retailer_data_dir):
     assert list(out.week_end_date.drop_duplicates()) == list(
         pd.date_range("2011-02-16", periods=13, freq="7D")
     )
+
+
+def week_str(k: int) -> str:
+    return week(k).strftime("%Y-%m-%d")
+
+
+def test_baseline_uses_most_recent_n_non_promo_weeks(monkeypatch):
+    monkeypatch.setattr(fc, "BASELINE_WEEKS", 3)
+    rows = frame(
+        [
+            chain_row(1, -6, 1000),  # older than the 3 most recent non-promo weeks
+            chain_row(1, -5, 50),
+            chain_row(1, -4, 40),
+            chain_row(1, -3, 999, feature=0.8),  # promo: skipped, does not count toward N
+            chain_row(1, -2, 10),
+            chain_row(1, -1, 500, tpr=0.5),  # promo
+            chain_row(1, 0, 30),
+        ]
+    )
+    out, evidence = fc.forecast(rows, [1], AS_OF)
+    # most recent 3 non-promo: weeks 0, -2, -4 -> 30, 10, 40 -> median 30
+    assert (out.retailer_forecast == 30.0).all()
+    assert evidence == [
+        {
+            "upc": 1,
+            "baseline_units": 30.0,
+            "weeks": [
+                {"week_end_date": week_str(-4), "units": 40},
+                {"week_end_date": week_str(-2), "units": 10},
+                {"week_end_date": week_str(0), "units": 30},
+            ],
+        }
+    ]
+
+
+def test_baseline_even_n_takes_mean_of_middle_two(monkeypatch):
+    monkeypatch.setattr(fc, "BASELINE_WEEKS", 8)
+    rows = frame([chain_row(1, -k, 10 * (k + 1)) for k in range(10)])
+    _, evidence = fc.forecast(rows, [1], AS_OF)
+    # weeks -7..0 -> units 80,70,...,10 -> median (40 + 50) / 2
+    assert evidence[0]["baseline_units"] == 45.0
+    assert [w["week_end_date"] for w in evidence[0]["weeks"]] == [week_str(-k) for k in range(7, -1, -1)]
+
+
+def test_fewer_than_n_non_promo_weeks_uses_all_of_them(monkeypatch):
+    monkeypatch.setattr(fc, "BASELINE_WEEKS", 5)
+    rows = frame(
+        [chain_row(1, -3, 10), chain_row(1, -2, 70, display=0.9), chain_row(1, -1, 20), chain_row(1, 0, 60)]
+    )
+    _, evidence = fc.forecast(rows, [1], AS_OF)
+    assert evidence[0]["baseline_units"] == 20.0
+    assert [w["week_end_date"] for w in evidence[0]["weeks"]] == [week_str(-3), week_str(-1), week_str(0)]
+
+
+def test_zero_non_promo_weeks_falls_back_to_all_window_weeks(monkeypatch):
+    monkeypatch.setattr(fc, "BASELINE_WEEKS", 3)
+    rows = frame([chain_row(1, -k, 10 * (k + 1), feature=1.0) for k in range(5)] + [chain_row(1, -13, 5)])
+    _, evidence = fc.forecast(rows, [1], AS_OF)
+    assert evidence[0]["baseline_units"] == 30.0
+    assert [w["week_end_date"] for w in evidence[0]["weeks"]] == [week_str(-k) for k in range(4, -1, -1)]
+
+
+def test_n_limit_applies_after_window_and_as_of_filters(monkeypatch):
+    monkeypatch.setattr(fc, "BASELINE_WEEKS", 3)
+    # Week -1 suppressed by ① (absent); weeks after AS_OF and before the window are ignored.
+    rows = frame(
+        [
+            chain_row(1, 1, 1000),
+            chain_row(1, 2, 1000),
+            chain_row(1, 0, 10),
+            chain_row(1, -2, 20),
+            chain_row(1, -3, 90),
+            chain_row(1, -4, 1000),
+            chain_row(1, -13, 1000),
+        ]
+    )
+    _, evidence = fc.forecast(rows, [1], AS_OF)
+    assert evidence[0]["baseline_units"] == 20.0
+    assert [w["week_end_date"] for w in evidence[0]["weeks"]] == [week_str(-3), week_str(-2), week_str(0)]
+
+
+def test_monkeypatching_baseline_weeks_changes_output(monkeypatch):
+    rows = frame([chain_row(1, -k, 100 if k >= 3 else 10) for k in range(13)])
+    out13, ev13 = fc.forecast(rows, [1], AS_OF)
+    assert ev13[0]["baseline_units"] == 100.0 and len(ev13[0]["weeks"]) == 13
+    monkeypatch.setattr(fc, "BASELINE_WEEKS", 3)
+    out3, ev3 = fc.forecast(rows, [1], AS_OF)
+    assert ev3[0]["baseline_units"] == 10.0 and len(ev3[0]["weeks"]) == 3
+    assert (out3.retailer_forecast == 10.0).all() and (out13.retailer_forecast == 100.0).all()
