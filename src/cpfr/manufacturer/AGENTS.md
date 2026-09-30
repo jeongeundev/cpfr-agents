@@ -17,7 +17,7 @@
 ## 경계
 
 - `data_dir/manufacturer/` 의 `products`·`promo_plan`·`shipments` parquet 를 읽는다. 쓰는 파일은 `data_dir/manufacturer/audit.jsonl`(추가, `audit` 만)과 `data_dir/manufacturer/consensus/<run_id>.json`(합의 수신, `server` 만) 둘이다. 서버는 `data_dir/manufacturer/partners.json`(토큰)을 읽는다.
-- `cpfr.retailer` 와 `cpfr.data.inject`·`backtest`·`owners`·`build`·`fetch` 를 import 하지 않는다. `data/retailer`·`data/raw` 경로를 만들지 않는다. `tests/test_manufacturer_boundary.py` 가 이 디렉터리와 `agents/manufacturer/` 를 정적으로 검사한다.
+- `cpfr.retailer`, `cpfr.evaluation`, `cpfr.data.inject`·`backtest`·`owners`·`build`·`fetch` 를 import 하지 않는다. `data/retailer`·`data/raw` 경로를 만들지 않는다. `tests/test_manufacturer_boundary.py` 가 이 디렉터리와 `agents/manufacturer/` 를 정적으로 검사한다.
 - 응대 에이전트에게 원시 계획·출고를 돌려주는 도구를 주지 않는다. 담당자 에이전트(`agent`·`tools`)와 응대 에이전트(`responder`)를 섞지 않는다.
 - 유통사와는 HTTP 위 A2A(`CPFR_RETAILER_URL`, Bearer `CPFR_RETAILER_TOKEN`)로만 이어진다. ADK `RemoteA2aAgent` 를 쓰지 않는다(모델 문장이 그대로 나감).
 - 특정 제조사 이름을 코드에 넣지 않는다. 이름은 `products.parquet` 에서 읽는다.

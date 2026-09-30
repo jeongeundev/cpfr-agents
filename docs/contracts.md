@@ -1,6 +1,6 @@
 # 인터페이스 계약
 
-현재 계약은 **조직 저장소 스키마**, **유통사 에이전트**(요청자가 부르는 도구, 감사 기록, 승인 대기 기록), **유통사 A2A 서버**(조직 간 와이어), **제조사 에이전트**(담당자 에이전트, 반출 정책, 응대 에이전트, 제조사 A2A 서버), **유통사 담당자 에이전트**, **합의 예측**(절차 반환, 조직 간 합의 메시지와 영수증, 두 조직의 합의 기록), **평가용 Python 함수**, **명령행 진입점**이다. 조직 간 통신은 양방향이다.
+현재 계약은 **조직 저장소 스키마**, **유통사 에이전트**(요청자가 부르는 도구, 감사 기록, 승인 대기 기록), **유통사 A2A 서버**(조직 간 와이어), **제조사 에이전트**(담당자 에이전트, 반출 정책, 응대 에이전트, 제조사 A2A 서버), **유통사 담당자 에이전트**, **합의 예측**(절차 반환, 조직 간 합의 메시지와 영수증, 두 조직의 합의 기록), **평가용 Python 함수**(`cpfr.data`·`cpfr.evaluation`, 평가 결과 파일), **명령행 진입점**이다. 조직 간 통신은 양방향이다.
 
 ## 공통 규약
 
@@ -282,6 +282,19 @@
 
 `truth` 와 `holdout` 은 에이전트에게 넘기지 않는다.
 
+**`cpfr.evaluation`**(평가자 전용, 조직 코드는 import 하지 않음)
+- `metrics.origins(pos) -> list[date]`: 가림 구간 첫 주 − 7일부터 91일 간격, 시점 ≥ 첫 주 + 84일, 오름차순. 주 수가 모자라면 빈 목록.
+- `metrics.actuals(pos, upcs) -> DataFrame[upc, week_end_date, actual]`: 체인 합계(없는 조합은 행 없음). `metrics.actual_at(actual, keys) -> Series[int]`: 없는 조합은 0.
+- `metrics.is_promo(promo_plan, cells) -> Series[bool]`: 계획 행이 있고 세 비율 최대 ≥ `cpfr.retailer.forecast.PROMO_THRESHOLD`.
+- `metrics.score(cells) -> dict`: 입력은 `cells.csv` 컬럼(`promo` 는 bool, `as_of` 는 문자열). 반환 `{overall, by_promo: {promo, non_promo}, by_source: {average, manufacturer, retailer}, by_origin: {as_of: …}}`, 각 집단 `{cells, retailer|manufacturer|consensus|naive: {wape, bias}}`. Σ실제 = 0 이면 지표 null. `by_promo`·`by_source` 키는 칸이 0개여도 있다.
+- `metrics.shipment_rounding(shipments, actual) -> {mean_units_per_week, relative, pairs}`: `actual` 의 UPC 출고 행마다 (출고 − 전 주 실제). 쌍이 없거나 Σ실제 = 0 이면 null.
+- `runner.run_origin(data_dir, as_of) -> {as_of, status: completed|aborted, reason, delivered, cells}`: 임시 디렉터리(심볼릭 링크)에서 제조사 서버(`standin.StandInLlm`, 토큰 하나, ASGI) + 유통사 `run_consensus` 를 한 번 돌리고, 완료면 저장된 유통사 기록의 칸(8개 키)을 돌려준다. 중단이면 반환의 `reason`, 예외면 `error`(표준 오류에 예외 종류 이름만). 원래 `data_dir` 의 조직 폴더에는 아무것도 쓰지 않는다.
+
+**평가 결과 파일 — `<data_dir>/evaluation/backtest/`**(실행마다 덮어씀, 커밋하지 않음)
+
+- `cells.csv`: 컬럼 정확히 `as_of,upc,week_end_date,actual,retailer,manufacturer,consensus,naive,source,flagged,promo`, `(as_of, upc, week_end_date)` 순. 날짜 `YYYY-MM-DD`, `flagged`·`promo` 는 `true`/`false`, `upc`·`actual`·`naive` 정수, 세 예측은 반올림 없는 실수. 체인 합계 칸 값만 있다.
+- `summary.json`: 키 정확히 `created_at`(UTC, `+00:00`), `manufacturer`, `horizon_weeks`(13), `step_weeks`(13), `origins`(`[{as_of, status, reason, delivered, cells}]`, 오름차순, 중단 시점 포함: `delivered` null·`cells` 0), `scored_origins`, `aborted_origins`, `cells`, `overall`, `by_promo`, `by_source`, `by_origin`(`score` 모양), `shipment_rounding`. 지표는 반올림하지 않는다. `created_at` 을 빼면 같은 입력에 같은 내용이다.
+
 ## 명령행
 
 | 명령 | 입력 | 출력 | 실패 |
@@ -294,4 +307,5 @@
 | `adk run agents/manufacturer` / `adk web agents` | `CPFR_RETAILER_URL`, `CPFR_RETAILER_TOKEN`(필수), `CPFR_AS_OF`, `CPFR_DATA_DIR`, `CPFR_MODEL`, Gemini 키 | 제조사 담당자 에이전트와 대화 | 필수 값이 없으면 에이전트 로드 실패 |
 | `python -m cpfr.manufacturer.server` | `CPFR_DATA_DIR`, `CPFR_AS_OF`, `CPFR_MODEL`, `CPFR_PARTNER_TOKENS`(기본 `data/manufacturer/partners.json`), `CPFR_HOST`(기본 `localhost`), `CPFR_PORT`(기본 `8002`), Gemini 키 | 제조사 A2A 서버 | 토큰 파일이 없거나, 비었거나, 형식이 틀렸거나, 항목이 둘 이상이면 종료 코드 2 |
 | `python -m cpfr.retailer.consensus` | `CPFR_MANUFACTURER_URL`, `CPFR_MANUFACTURER_TOKEN`, `CPFR_MANUFACTURER_NAME`(필수), `CPFR_AS_OF`, `CPFR_DATA_DIR`. Gemini 키 불필요(제조사 서버 쪽 응대 모델에는 필요) | 표준 출력에 합의 반환 JSON | `completed` 면 0(전달 실패여도), `aborted` 면 1, 설정 오류(필수 환경 변수 누락, 유통사 `products` 에 없는 제조사 이름, 유통사 DB 없음)는 2(표준 오류에 한 줄) |
+| `python -m cpfr.evaluation.backtest [DATA_DIR]` | `DATA_DIR/raw/transactions.parquet`, `DATA_DIR/retailer/retailer.duckdb`, `DATA_DIR/manufacturer/{products,shipments,promo_plan}.parquet`. 환경 변수·Gemini 키 불필요 | `DATA_DIR/evaluation/backtest/{cells.csv,summary.json}`, 표준 출력에 summary JSON | 채점 시점이 하나 이상이면 0, 모두 중단이거나 시점이 없으면 1(파일은 씀), 입력 파일이 없으면 2(표준 오류에 `missing input: <경로>`) |
 | `adk run agents/retailer_planner` / `adk web agents` | `CPFR_MANUFACTURER_URL`, `CPFR_MANUFACTURER_TOKEN`, `CPFR_MANUFACTURER_NAME`(필수), `CPFR_AS_OF`, `CPFR_DATA_DIR`, `CPFR_MODEL`, Gemini 키 | 유통사 담당자 에이전트와 대화 | 필수 값이 없으면 로드 실패, 제조사 이름이 없는 이름이면 `ValueError` |

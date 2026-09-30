@@ -15,7 +15,7 @@
 ## 경계
 
 - `data_dir/retailer/retailer.duckdb` 를 읽기 전용으로만 연다. 쓰는 파일은 `data_dir/retailer/audit.jsonl`(추가), `data_dir/retailer/approvals.json`(승인 기록, `approvals` 만), `data_dir/retailer/consensus/<run_id>.json`(합의 기록, `consensus` 만) 셋이다. 서버는 `data_dir/retailer/partners.json`(토큰)을 읽는다.
-- `cpfr.data` 의 어떤 모듈도, `cpfr.manufacturer` 도 import 하지 않는다(특히 `inject`·`backtest`·`owners`·`build`·`fetch`). `data/raw`·`data/manufacturer` 경로를 만들지 않는다. `tests/test_retailer_boundary.py` 가 이 디렉터리와 `agents/retailer/` 를 정적으로 검사한다.
+- `cpfr.data` 의 어떤 모듈도, `cpfr.manufacturer`·`cpfr.evaluation` 도 import 하지 않는다(특히 `inject`·`backtest`·`owners`·`build`·`fetch`). `data/raw`·`data/manufacturer` 경로를 만들지 않는다. `tests/test_retailer_boundary.py` 가 이 디렉터리와 `agents/retailer/` 를 정적으로 검사한다.
 - 응대 쪽 모듈(`server`, `tools`, `agent`, `policy`, `store`, `audit`, `approvals`)과 `agents/retailer/` 의 소스에는 `consensus` 라는 글자가 한 번도 나오지 않아야 한다(대소문자 무시, 주석·docstring 포함). 경계 검사가 줄 단위로 막는다. 이 모듈들이 합의 기록을 읽을 수 있으면 여러 제조사를 응대하는 서버를 통해 한 제조사의 합의 숫자가 경쟁 제조사에게 갈 수 있다.
 - `forecast` 는 `cpfr.manufacturer.forecast` 를 import 하지 않는다. 판촉 문턱은 여기 상수로 따로 둔다.
 - 기준 주(`as_of`) 필터는 `store` 의 SQL 에서 걸린다. `policy` 는 받은 프레임을 믿는다. 기준 주를 우회해 DB 를 읽는 새 조회 경로를 만들지 않는다.

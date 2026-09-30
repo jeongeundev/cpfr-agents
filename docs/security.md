@@ -23,11 +23,11 @@
 
 | 주체 | 허용 | 금지 |
 |---|---|---|
-| 유통사 코드·에이전트 | `data/retailer/retailer.duckdb` 읽기 전용 연결, `data/retailer/audit.jsonl` 추가 쓰기, `data/retailer/approvals.json` 읽기·쓰기(서버와 승인 명령어만), `data/retailer/partners.json` 읽기(서버만), `data/retailer/consensus/` 새 파일 쓰기(`cpfr.retailer.consensus` 만) | `data/manufacturer/`, `data/raw/`, truth, 가림 구간 읽기. `cpfr.data.inject/backtest/owners/build/fetch` import. 유통사 DB 에 쓰기. 기준 주 뒤의 행 읽기. 응대 쪽(`server`, `tools`, `agent`, `policy`, `store`, `audit`, `approvals`, `agents/retailer/`)이 `consensus/` 경로를 만들거나 `cpfr.retailer.consensus` 를 import 하는 것 |
-| 제조사 코드·에이전트 | `data/manufacturer/` 읽기, `data/manufacturer/audit.jsonl` 추가 쓰기, `data/manufacturer/partners.json` 읽기(서버만), `data/manufacturer/consensus/` 새 파일 쓰기(서버의 합의 수신 경로만), 유통사 A2A 서버 호출(토큰) | `data/retailer/`, `data/raw/`, truth, 가림 구간 읽기. `cpfr.retailer`·`cpfr.data.inject/backtest/owners/build/fetch` import. 유통사에 모델이 쓴 자유 문장 보내기. 출고의 기준 주 + 7일 뒤 행 읽기 |
+| 유통사 코드·에이전트 | `data/retailer/retailer.duckdb` 읽기 전용 연결, `data/retailer/audit.jsonl` 추가 쓰기, `data/retailer/approvals.json` 읽기·쓰기(서버와 승인 명령어만), `data/retailer/partners.json` 읽기(서버만), `data/retailer/consensus/` 새 파일 쓰기(`cpfr.retailer.consensus` 만) | `data/manufacturer/`, `data/raw/`, truth, 가림 구간 읽기. `cpfr.evaluation`·`cpfr.data.inject/backtest/owners/build/fetch` import. 유통사 DB 에 쓰기. 기준 주 뒤의 행 읽기. 응대 쪽(`server`, `tools`, `agent`, `policy`, `store`, `audit`, `approvals`, `agents/retailer/`)이 `consensus/` 경로를 만들거나 `cpfr.retailer.consensus` 를 import 하는 것 |
+| 제조사 코드·에이전트 | `data/manufacturer/` 읽기, `data/manufacturer/audit.jsonl` 추가 쓰기, `data/manufacturer/partners.json` 읽기(서버만), `data/manufacturer/consensus/` 새 파일 쓰기(서버의 합의 수신 경로만), 유통사 A2A 서버 호출(토큰) | `data/retailer/`, `data/raw/`, truth, 가림 구간 읽기. `cpfr.retailer`·`cpfr.evaluation`·`cpfr.data.inject/backtest/owners/build/fetch` import. 유통사에 모델이 쓴 자유 문장 보내기. 출고의 기준 주 + 7일 뒤 행 읽기 |
 | 유통사 담당자 에이전트(`cpfr.retailer.planner`, 합의 절차 `cpfr.retailer.consensus`) | 유통사 DB 읽기 전용(기준 주 이하), 제조사 A2A 서버 호출(토큰), 합의 메시지 전송(데이터 조각 하나, 받는 쪽 확인 뒤) | 어떤 서버로도 게시되는 것. 경쟁사 UPC·모델이 쓴 문장을 제조사에 보내기. ① 을 그 제조사 이름으로 통과하지 않은 값으로 유통사 예측·근거를 만드는 것. 합의 기록에 제조사 계획 값·기준선·배수·유통사 근거를 쓰는 것. 제조사 모델의 문장을 받기. `cpfr.manufacturer`·금지 `cpfr.data` 모듈 import. `data/manufacturer/`·`data/raw/` 읽기 |
 | 외부 요청을 처리하는 LLM(유통사 응대, 제조사 응대) | 반출 정책을 통과한 결과, 요청자 자사 상품 목록(제조사 응대는 자사 상품 목록), 요청 메시지의 텍스트 조각만 컨텍스트에 받음 | 정책 통과 전의 원시 행, 경쟁사 상품 목록, 시스템 지시문 속 데이터 값을 받는 것. 제조사 응대 LLM 이 유통사 합의 메시지(유통사 숫자·근거)를 받는 것. 요청자·기준 주·데이터 경로를 도구 인자로 바꾸는 것 |
-| 평가자 | truth, 가림 구간, `data/raw/` 읽기 | 에이전트에게 truth·가림 구간을 전달하는 것 |
+| 평가자(`cpfr.evaluation`) | truth, 가림 구간, `data/raw/`, 두 조직 저장소 읽기. 두 조직 코드를 `as_of` 로 띄워 임시 디렉터리에서 실행. `data/evaluation/` 쓰기. 집계 지표를 문서에 공개 | 에이전트에게 truth·가림 구간·실제 판매를 전달하는 것. 실행 흔적(감사·합의 기록)을 `data/retailer/`·`data/manufacturer/` 에 남기는 것. 칸별 값·원본 행을 커밋하는 것 |
 | `cpfr.data.build` | `data/raw/` 를 읽어 두 조직 저장소를 씀 | 한 조직 저장소에 상대 조직 소유 데이터를 쓰는 것 |
 
 - 반출 판정은 결정론적 코드가 한다. "민감한 데이터는 내보내지 마라" 같은 프롬프트 지시는 통제 수단으로 인정하지 않는다. 프롬프트 인젝션이 들어와도 정책 코드의 판정은 바뀌지 않아야 한다.
@@ -77,7 +77,7 @@
 
 - **제조사 담합.** 토큰을 가진 두 제조사가 각자 받은 ④ 결과(카테고리 합계와 자사 점유율)를 합치면, 남은 시장이 경쟁사 한 곳 위주인 주에 그 경쟁사 값을 되살릴 수 있다. 지배 규칙은 요청자 한 곳 기준이다. 실제 시나리오가 Kellogg 한 곳이라 이번에는 막지 않았다.
 - **질문 선택 신호(양방향).** 제조사가 어느 과거 주·상품을 묻는지, 유통사가 어느 제조사 상품·주를 묻는지는 모델이 고르므로 약한 신호가 남는다. 제조사 쪽은 기준 주 뒤 날짜를 막았고, 다음 13주 계획은 어차피 공개되므로 미래 판촉 일정을 암시하는 질문의 가치가 작다. 문서에만 남긴다.
-- **가린 기간 계획.** 백테스트에서 가림 구간 13주의 계획이 유통사 담당자에게도 간다. 약 6.5% 행에서 판매 매장 수가 일부 역산되는 약한 누수이고, 제조사 쪽과 같은 이유(미리 아는 계획이라는 설정)로 받아들였다.
+- **가린 기간 계획.** 백테스트에서 시점마다 채점 기간 13주의 계획이 유통사 담당자에게도 간다(여러 시점 백테스트의 모든 시점). 약 6.5% 행에서 판매 매장 수가 일부 역산되는 약한 누수이고, 제조사 쪽과 같은 이유(미리 아는 계획이라는 설정)로 받아들였다.
 - **판촉 문턱 상수가 두 조직에 따로 있다.** 값(0.5)이 어긋나면 제조사 예측의 `promo_planned` 와 유통사가 계산한 판촉 여부가 달라질 수 있다. 합의 규칙은 유통사 계산만 쓰므로 합의 자체는 일관되지만 설명이 어긋난다. 두 경계 검사가 각자 0.5 인지 확인한다.
 - **가린 기간 계획이 제조사 예측을 통해서도 유통사에 간다.** 위 가린 기간 계획과 같은 누수다.
 - 정적 검사는 import 와 경로 문자열만 본다. 에이전트 코드가 `open()` 에 계산된 경로를 넘기는 식의 우회는 코드 리뷰로 막는다.
