@@ -180,12 +180,66 @@ def test_promo_lift_rejects_upc_without_campaign():
         inject.promo_lift(_pos(), upc=2, week=W[1], lift=1.5, seed=0)
 
 
-def test_stockouts_remove_consecutive_weeks(transactions):
-    out, truth = inject.stockouts(transactions, upcs=[1], n_runs=2, run_weeks=3, seed=4)
-    assert len(truth) == 6
-    assert set(truth.upc) == {1}
-    assert truth.merge(out, on=KEY).empty
-    assert len(out) == len(transactions) - 6
-    for _, run in truth.groupby(["store_num", "run"]):
-        gaps = run.week_end_date.sort_values().diff().dropna().dt.days
-        assert (gaps == 7).all()
+def test_stockout_deletes_given_runs_and_records_truth():
+    pos = _pos()
+    # store 3 listed first to check truth ordering; store 1 W0 carries feature+display
+    out, truth = inject.stockout(pos, upc=1, runs=[(3, W[1], 3), (1, W[0], 2)])
+    assert list(truth.columns) == ["store_num", "upc", "week_end_date", "units", "promo"]
+    assert truth.store_num.tolist() == [1, 1, 3, 3, 3]
+    assert truth.upc.tolist() == [1] * 5
+    assert truth.week_end_date.tolist() == [W[0], W[1], W[1], W[2], W[3]]
+    assert truth.units.tolist() == [10, 10, 12, 10, 0]
+    assert truth.promo.tolist() == [True, False, False, False, False]
+    assert truth.promo.dtype == bool
+
+    gone = set(truth[KEY].itertuples(index=False, name=None))
+    assert len(out) == len(pos) - 5
+    assert set(out[KEY].itertuples(index=False, name=None)).isdisjoint(gone)
+    assert out.index.tolist() == list(range(len(out)))
+    kept = pos[[k not in gone for k in pos[KEY].itertuples(index=False, name=None)]]
+    pd.testing.assert_frame_equal(out, kept.reset_index(drop=True))
+
+
+def test_stockout_promo_counts_any_flag():
+    pos = _pos(template={1: dict(flags=(0, 0, 1)), 2: dict(flags=(0, 1, 0)), 3: dict(flags=(0, 0, 0))})
+    _, truth = inject.stockout(pos, upc=1, runs=[(s, W[0], 1) for s in (1, 2, 3)])
+    assert truth.promo.tolist() == [True, True, False]
+
+
+def test_stockout_keeps_input_and_dtypes():
+    pos = _pos()
+    snapshot = pos.copy()
+    out, truth = inject.stockout(pos, upc=1, runs=[(2, W[1], 2)])
+    pd.testing.assert_frame_equal(pos, snapshot)
+    assert list(out.columns) == list(pos.columns)
+    assert out.dtypes.equals(pos.dtypes)
+    assert truth.units.dtype == pos.units.dtype
+
+
+@pytest.mark.parametrize(
+    "runs",
+    [
+        [(1, W[3], 2)],  # W4 has no row for upc 1
+        [(4, W[0], 1)],  # store 4 not in the W0 template rows
+        [(9, W[1], 1)],  # unknown store
+        [(1, W[0], 1), (1, W[2], 1)],  # same store twice
+        [(1, W[0], 0)],
+        [(1, W[0], -1)],
+    ],
+    ids=["past-end", "store-missing-week", "unknown-store", "same-store-twice", "zero-weeks", "negative-weeks"],
+)
+def test_stockout_rejects_bad_runs(runs):
+    pos = _pos()
+    snapshot = pos.copy()
+    with pytest.raises(ValueError):
+        inject.stockout(pos, upc=1, runs=runs)
+    pd.testing.assert_frame_equal(pos, snapshot)
+
+
+def test_stockout_is_deterministic():
+    pos = _pos()
+    runs = [(1, W[1], 2), (4, W[1], 3)]
+    a, ta = inject.stockout(pos, upc=1, runs=runs)
+    b, tb = inject.stockout(pos, upc=1, runs=runs)
+    pd.testing.assert_frame_equal(a, b)
+    pd.testing.assert_frame_equal(ta, tb)

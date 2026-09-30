@@ -2,7 +2,9 @@
 
 `promo_lift` plants one chain-wide promo week for a (upc, week) that had no promotion,
 copying each store's flags and discount from a real campaign week of the same upc, so the
-planted week looks like the retailer's own promotions. `stockouts` deletes runs of sales.
+planted week looks like the retailer's own promotions. `stockout` deletes given runs of
+weeks for one upc, as an out-of-stock would. Choosing where to plant is the evaluation
+command's job; these functions only plant the event they are given.
 
 Truth frames are for the evaluator only; agents must never read them.
 """
@@ -84,29 +86,40 @@ def promo_lift(
     return out, truth
 
 
-def stockouts(
-    pos: pd.DataFrame, upcs: list[int], n_runs: int, run_weeks: int, seed: int
+def stockout(
+    pos: pd.DataFrame, upc: int, runs: list[tuple[int, pd.Timestamp, int]]
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Delete consecutive weeks of sales for distinct store-upc pairs, as an out-of-stock would."""
-    rng = np.random.default_rng(seed)
-    step = pd.Timedelta(weeks=1)
-    present = set(pos[KEY].itertuples(index=False, name=None))
+    """Delete `weeks` consecutive weekly rows of `upc` from `start_week` in each run's store.
 
-    starts = [
-        (s, u, w)
-        for s, u, w in pos.loc[pos.upc.isin(upcs), KEY].itertuples(index=False, name=None)
-        if all((s, u, w + k * step) in present for k in range(run_weeks))
-    ]
-    runs, used_pairs = [], set()
-    for i in rng.permutation(len(starts)):
-        s, u, w = starts[i]
-        if (s, u) in used_pairs:
-            continue
-        used_pairs.add((s, u))
-        runs += [(s, u, w + k * step, len(used_pairs) - 1) for k in range(run_weeks)]
-        if len(used_pairs) == n_runs:
-            break
+    `runs` holds (store_num, start_week, weeks). Every row to delete must exist, a store may
+    appear once, and weeks must be at least 1; otherwise `ValueError`. Truth has one row per
+    deleted row with its units and whether any promo flag was set, sorted by (store, week).
+    """
+    stores = [s for s, _, _ in runs]
+    if len(set(stores)) != len(stores):
+        raise ValueError(f"a store appears more than once in runs: {stores}")
+    targets = []
+    for store, start, weeks in runs:
+        if weeks < 1:
+            raise ValueError(f"store {store}: weeks must be at least 1, got {weeks}")
+        start = pd.Timestamp(start)
+        targets += [(store, upc, start + pd.Timedelta(weeks=k)) for k in range(weeks)]
 
-    truth = pd.DataFrame(runs, columns=[*KEY, "run"])
-    hit = pos.merge(truth[KEY], on=KEY, how="left", indicator=True)._merge == "both"
-    return pos[~hit.to_numpy()].reset_index(drop=True), truth
+    keys = pd.MultiIndex.from_frame(pos[KEY])
+    hit = keys.isin(targets)
+    if hit.sum() != len(targets):
+        missing = sorted(set(targets) - set(keys[hit]))
+        raise ValueError(f"rows to delete are not in pos: {missing}")
+
+    gone = pos[hit]
+    truth = pd.DataFrame(
+        {
+            "store_num": gone.store_num,
+            "upc": gone.upc,
+            "week_end_date": gone.week_end_date,
+            "units": gone.units,
+            "promo": gone[FLAGS].ne(0).any(axis=1),
+        }
+    )
+    truth = truth.sort_values(["store_num", "week_end_date"]).reset_index(drop=True)
+    return pos[~hit].reset_index(drop=True), truth
