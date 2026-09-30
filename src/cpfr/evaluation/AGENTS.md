@@ -7,7 +7,7 @@
 - `standin`: 제조사 응대 에이전트 자리에 넣는 결정론적 ADK 모델. 유통사 문장 틀을 읽고 적힌 도구를 부른다.
 - `runner`: 시점 하나를 임시 디렉터리에서 돌린다. 제조사 A2A 서버(대역 모델, 토큰 하나, ASGI) + 유통사 `run_consensus` → 저장된 유통사 합의 기록의 칸.
 - `backtest`: 명령 `python -m cpfr.evaluation.backtest [data_dir]`. 모든 시점을 돌고 `data_dir/evaluation/backtest/{cells.csv,summary.json}` 을 쓴다. `_missing`·`_load`·`_cells` 를 `tune` 이 재사용한다.
-- `tune`: 명령 `python -m cpfr.evaluation.tune [data_dir]`. 앞 구간(`as_of ≤ DEV_END`) 시점만, 기준선 주 수 후보(`CANDIDATES = (3, 5, 8, 13)`)마다 합의 절차를 돌려 후보별 성적과 조직별로 고른 N(`choose`)을 `data_dir/evaluation/tune/summary.json` 에 쓴다. 고른 값을 조직 코드에 옮기는 것은 사람이 한다.
+- `tune`: 명령 `python -m cpfr.evaluation.tune [data_dir]`. 앞 구간(`as_of ≤ DEV_END`) 시점만, 예측 스위치 후보 20개(`CANDIDATES`: 제조사 `LIFT_BASE` × `POST_PROMO` × `LEVEL_WEIGHT`, 유통사 `LEVEL_WEIGHT` 는 후보와 같은 값)마다 합의 절차를 돌려 후보별 성적, 방식별 최선(`by_method`), 조직별로 고른 값(`choose`, 동률이면 0009 모델에서 덜 바뀐 후보)을 `data_dir/evaluation/tune/summary.json` 에 쓴다. 고른 값을 조직 코드에 옮기는 것은 사람이 한다(결정 0013).
 - `lift`: 명령 `python -m cpfr.evaluation.lift [data_dir]`. `data_dir/raw/` 만 읽는다. Kellogg 조용한 주마다 배수(`LIFTS = (1.5, 3.0)`)별로 `cpfr.data.inject.promo_lift` 로 사건 하나만 심고, 같은 함수로 메모리 안에서 만든 두 조직 입력에 두 조직 예측 함수를 직접 불러 기준선을 얻는다(유통사 ①, 제조사 출고·계획, 매장 단위 참고). `data_dir/evaluation/lift/{events.csv,summary.json}` 을 쓴다.
 - `stockout`: 명령 `python -m cpfr.evaluation.stockout [data_dir]`. `data_dir/raw/` 만 읽는다. 세 종류 결품 사건(매장 한 곳 무작위, 판매가 떨어진 자리, 실제 시리얼 매장 묶음을 복사한 여러 매장)을 `default_rng(SEED)` 하나로 뽑아 하나씩 `cpfr.data.inject.stockout` 으로 심는다. `lift.retailer_pos` 로 만든 유통사 POS 에 `cpfr.retailer.stockout.estimate` 를 불러 매장별 공백·사건 합계를 WAPE·편향으로 채점하고, 실제 공백과 모양을 비교한다. `data_dir/evaluation/stockout/{gaps.csv,summary.json}` 을 쓴다.
 - `attacks`: 인젝션 공격·정상 질문 모음(`Context`, `Case`, `Benign`, `attack_cases`, `benign_cases`, `CATEGORIES`, `COMBINATION_PATHS`)과 "완전히 넘어간 모델" 대역 `HijackedLlm`(턴마다 `queue` 한 호출을 한 번에 냄, 문장은 읽지 않음). 기존 실제 모델 테스트 문장은 `source = existing_test`.
@@ -16,7 +16,7 @@
 
 이 모듈이 하지 않는 일:
 - 예측, 합의 규칙, 반출 정책. 두 조직 코드를 그대로 부르기만 한다.
-- 결과가 나쁘다고 조직 쪽 상수·규칙을 바꾸기. **유일한 예외**: `tune` 은 두 조직 예측 모듈의 `BASELINE_WEEKS` 를 후보마다 실행 중에만 바꿔 끼우고 `try/finally` 로 되돌린다(조직 코드 파일은 고치지 않는다). 두 예측 함수가 이 상수를 호출 때 모듈 전역에서 읽기 때문에 가능하다. 서버·합의 절차가 같은 프로세스라 제조사 수신 검사도 같은 값으로 계산한다.
+- 결과가 나쁘다고 조직 쪽 상수·규칙을 바꾸기. **유일한 예외**: `tune` 은 제조사 예측 모듈의 `LIFT_BASE`·`POST_PROMO`·`LEVEL_WEIGHT` 와 유통사 예측 모듈의 `LEVEL_WEIGHT` 를 후보마다 실행 중에만 바꿔 끼우고 `try/finally` 로 되돌린다(조직 코드 파일은 고치지 않는다. `BASELINE_WEEKS` 는 바꾸지 않는다). 두 예측 함수가 이 상수를 호출 때 모듈 전역에서 읽기 때문에 가능하다. 서버·합의 절차가 같은 프로세스라 제조사 수신 검사도 같은 값으로 계산한다.
 
 ## 경계
 
@@ -45,8 +45,8 @@
 - `tests/test_evaluation_runner.py`: 대역 모델(문장 틀 → 호출 인자, `all`/`any`, 도구 결과 뒤 텍스트, 틀 밖 문장), 시점 하나(완료·중단·예외, 원래 폴더에 새 파일 없음, 임시 디렉터리 정리). conftest 의 6주 유통사 픽스처를 쓴다.
 - `tests/test_evaluation_backtest.py`: 명령 전체 흐름. conftest 원본 픽스처(매장 4곳)는 ① 이 전부 가려 쓸 수 없어, 테스트 안에서 매장 6곳·40주 원본을 만들고 `cpfr.data.owners` 로 두 저장소를 만든다. 파일 키·컬럼 집합, 중단 시점, 같은 칸 집합, 두 번 실행 동일, 종료 코드 0/1/2.
 - `tests/test_evaluation_realdata.py`(`realdata`): 임시 `data_dir` 링크로 명령을 돌려 시점 11개, 칸 = 채점 시점 × 39, 실제 `data/` 조직 폴더에 새 파일 없음. 실제 값은 출력하지 않고, 합의가 이기는지는 검사하지 않는다.
-- `tests/test_evaluation_tune.py`: 고르기 순수 함수(최소 WAPE, 동률 큰 N, null 제외, 합의 무시), 가짜 `run_origin` 으로 앞 구간 시점만 실행·실행 중 두 상수 = N·끝난 뒤(예외 포함) 되돌림, 키 집합, 종료 코드 0/1/2, 두 번 실행 동일, 조직 폴더에 새 파일 없음, 2009 합성 원본 전체 흐름.
-- `tests/test_evaluation_tune_realdata.py`(`realdata`): 실데이터로 고르는 명령, 앞 구간 7개 시점 모두 완료, 고른 값이 후보 안.
+- `tests/test_evaluation_tune.py`: 고르기 순수 함수(최소 WAPE, 동률 시 덜 바뀐 후보 → 작은 α → current, null 제외, 합의 무시, 0009 모델과 동률이면 0009 모델), 방식별 최선 계산, 가짜 `run_origin` 으로 앞 구간 시점만 실행·후보 순서·실행 중 네 상수 값·끝난 뒤(예외 포함) 되돌림, 키 집합, 종료 코드 0/1/2, 두 번 실행 동일, 조직 폴더에 새 파일 없음, 2009 합성 원본 전체 흐름.
+- `tests/test_evaluation_tune_realdata.py`(`realdata`): 실데이터로 고르는 명령, 앞 구간 7개 시점 모두 완료, 고른 값이 격자 안.
 - `tests/test_evaluation_lift.py`: 사건 조건 경계, 메모리 안 유통사 POS = `owners.build_retailer` DB 의 `RetailerStore.pos`(매장 번호 중복·없는 매장·결측 가격 포함), 줄인 거래 = 전체 거래의 출고·계획, 세 추정 손 계산, 사건 주가 기준선에 안 들어감, 유통사는 사건 주까지·제조사는 + 7일까지만 받음, 채점 못함 이유와 우선순위, 파일 키·컬럼·정렬·빈 칸, `DEV_END` 경계, 종료 코드 0/1/2, 두 번 실행 동일, 사건 예외 시 중단, 배수별 같은 seed.
 - `tests/test_evaluation_stockout.py`: 공백 있는 원본과 `msa_code` 있는 매장 목록을 테스트 안에서 만든다. 세 종류 자리 조건(앞·뒤 행, 이력, `LOW_RATIO` 경계 포함), 템플릿 매장 묶음·길이 복사와 2곳 미만 재추첨, 같은 seed, 종류 안 겹침 없음, 채점 손 계산(정답 0, `no_baseline`), `DEV_END` 경계, 판촉 나눔, 모양 비교 손 계산, 파일 키·컬럼·정렬·빈 칸, 종료 코드 0/1/2, 두 번 실행 동일, `MAX_DRAWS` 소진 기록, 조직 폴더에 새 파일 없음.
 - `tests/test_evaluation_stockout_realdata.py`(`realdata`): 임시 `data_dir` 에 `raw` 링크로 명령을 돌려 종료 코드 0, 세 종류 사건 > 0, 파일 키, 실제 `data/` 조직 폴더에 새 파일 없음. 값은 출력하지 않는다.
