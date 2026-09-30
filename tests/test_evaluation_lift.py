@@ -16,7 +16,19 @@ import pytest
 from cpfr.data import inject, owners
 from cpfr.evaluation import lift
 from cpfr.evaluation.metrics import DEV_END
+from cpfr.manufacturer import forecast as m_forecast
 from cpfr.retailer.store import POS_COLUMNS, RetailerStore
+
+
+@pytest.fixture(scope="module", autouse=True)
+def manufacturer_current_model():
+    """Manufacturer baselines by hand assume the switch constants of decision 0009 (module scope for `run`)."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(m_forecast, "LIFT_BASE", "current")
+        mp.setattr(m_forecast, "POST_PROMO", False)
+        mp.setattr(m_forecast, "LEVEL_WEIGHT", 0.0)
+        yield
+
 
 WEEKS = pd.date_range("2010-10-01", periods=20, freq="7D")  # WEEKS[13] == DEV_END
 STORES = [101, 102, 103, 104, 105, 106]
