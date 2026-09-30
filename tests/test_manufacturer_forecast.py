@@ -52,6 +52,7 @@ def test_constants():
     assert PROMO_THRESHOLD == 0.5
     assert WINDOW_WEEKS == 13 and HORIZON_WEEKS == 13
     assert BASELINE_WEEKS in (3, 5, 8, 13)
+    assert BASELINE_WEEKS == 13  # chosen on the dev origins (python -m cpfr.evaluation.tune)
 
 
 def assert_product_rule(frame):

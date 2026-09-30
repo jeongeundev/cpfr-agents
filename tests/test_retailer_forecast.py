@@ -38,6 +38,7 @@ def test_constants():
     assert fc.WINDOW_WEEKS == 13
     assert fc.HORIZON_WEEKS == 13
     assert fc.BASELINE_WEEKS in (3, 5, 8, 13)
+    assert fc.BASELINE_WEEKS == 13  # chosen on the dev origins (python -m cpfr.evaluation.tune)
 
 
 def test_baseline_excludes_promo_weeks():
