@@ -18,7 +18,7 @@ SCAN_DIRS = [
     (ROOT / "agents" / "retailer", "agents.retailer"),
     (ROOT / "agents" / "retailer_planner", "agents.retailer_planner"),
 ]
-FORBIDDEN_MODULES = {"cpfr.manufacturer"} | {f"cpfr.data.{m}" for m in ("inject", "backtest", "owners", "build", "fetch")}
+FORBIDDEN_MODULES = {"cpfr.manufacturer", "cpfr.evaluation"} | {f"cpfr.data.{m}" for m in ("inject", "backtest", "owners", "build", "fetch")}
 FORBIDDEN_PATH_PARTS = {"raw", "manufacturer"}
 FORBIDDEN_PATH_STRINGS = ("data/raw", "data/manufacturer")
 KNOWN_MODULES = {"store", "policy", "audit", "tools", "agent", "approvals", "server", "planner", "forecast", "consensus"}
@@ -138,6 +138,12 @@ FORBIDDEN_SNIPPETS = [
     "import importlib\nimportlib.import_module('cpfr.data.inject')",
     "from importlib import import_module\nimport_module('cpfr.data.fetch')",
     "__import__('cpfr.data.build')",
+    "import cpfr.evaluation",
+    "import cpfr.evaluation.metrics as m",
+    "from cpfr.evaluation import backtest",
+    "from cpfr import evaluation",
+    "from ..evaluation.metrics import wape",
+    "import importlib\nimportlib.import_module('cpfr.evaluation.metrics')",
     "p = 'data/raw/transactions.csv'",
     "p = '/abs/data/manufacturer/manufacturer.duckdb'",
     "from pathlib import Path\np = Path('data') / 'raw'",
