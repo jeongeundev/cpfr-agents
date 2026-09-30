@@ -7,6 +7,7 @@ import pytest
 
 from cpfr.manufacturer import forecast as fc
 from cpfr.manufacturer.forecast import (
+    BASELINE_WEEKS,
     HORIZON_WEEKS,
     PROMO_THRESHOLD,
     WINDOW_WEEKS,
@@ -50,6 +51,13 @@ def one(frame, week):
 def test_constants():
     assert PROMO_THRESHOLD == 0.5
     assert WINDOW_WEEKS == 13 and HORIZON_WEEKS == 13
+    assert BASELINE_WEEKS in (3, 5, 8, 13)
+
+
+def assert_product_rule(frame):
+    """Every row's forecast is the baseline times the multiplier applied that week."""
+    assert (frame.forecast_units == frame.baseline_units * frame.lift).all()
+    assert (frame.lift[~frame.promo_planned] == 1.0).all()
 
 
 def test_thirteen_forecast_weeks_columns_and_types():
@@ -74,8 +82,9 @@ def test_hand_computed_baseline_and_lift():
     shares[FUTURE[1]] = (0.0, 0.5, 0.0)  # exactly the threshold -> promotion
     shares[FUTURE[2]] = (0.4999, 0.0, 0.3)  # just below -> not a promotion
     got = forecast(ships(proxies), plan(shares), [1001], AS_OF)
-    # lift = median(30/10, 40/10, 50/10) = 4
-    assert (got.baseline_units == 10.0).all() and (got.lift == 4.0).all()
+    # lift = median(30/10, 40/10, 50/10) = 4, applied only on the planned week
+    assert (got.baseline_units == 10.0).all() and one(got, FUTURE[1])["lift"] == 4.0
+    assert_product_rule(got)
     assert one(got, FUTURE[1])["promo_planned"]
     assert one(got, FUTURE[1])["forecast_units"] == 40.0
     assert not one(got, FUTURE[2])["promo_planned"]
@@ -150,7 +159,8 @@ def test_fallback_when_every_window_week_is_promotion():
     shares = {w: (0.0, 0.0, 0.9) for w in proxies} | {FUTURE[3]: (0.0, 0.0, 0.9)}
     got = forecast(ships(proxies), plan(shares), [1001], AS_OF)
     # baseline = median(10, 20, 30) over the whole window; lift = median(.5, 1, 1.5, 4.5) = 1.25
-    assert (got.baseline_units == 20.0).all() and (got.lift == 1.25).all()
+    assert (got.baseline_units == 20.0).all() and one(got, FUTURE[3])["lift"] == 1.25
+    assert_product_rule(got)
     assert one(got, FUTURE[3])["forecast_units"] == 25.0
 
 
@@ -185,6 +195,119 @@ def test_same_input_same_output_regardless_of_row_order():
 def test_accepts_timestamp_or_date_as_of():
     s = ships({w: 10 for w in window_weeks()})
     pd.testing.assert_frame_equal(forecast(s, no_plan(), [1001], AS_OF), forecast(s, no_plan(), [1001], pd.Timestamp(AS_OF)))
+
+
+def kind_history():
+    """Plain proxies 10 in the window (baseline 10), strong history lift 4, price history lift 2."""
+    weeks = window_weeks()
+    strong = {weeks[1]: 30, weeks[9]: 40, AS_OF - 30 * WEEK: 50}  # ratios 3, 4, 5 -> 4
+    price = {weeks[4]: 15, AS_OF - 40 * WEEK: 25}  # ratios 1.5, 2.5 -> 2
+    proxies = {w: 10 for w in weeks} | strong | price
+    shares = {w: (1.0, 0.0, 0.0) for w in strong} | {w: (0.0, 0.0, 0.8) for w in price}
+    return proxies, shares
+
+
+def test_per_kind_lifts_and_kind_boundaries():
+    proxies, shares = kind_history()
+    shares |= {
+        FUTURE[0]: (0.5, 0.0, 0.0),  # feature exactly the threshold -> strong
+        FUTURE[1]: (0.0, 0.49, 0.6),  # display below, tpr above -> price
+        FUTURE[2]: (0.3, 0.5, 0.9),  # display at the threshold -> strong despite a larger tpr
+        FUTURE[3]: (0.0, 0.0, 0.5),  # tpr exactly the threshold -> price
+        FUTURE[4]: (0.49, 0.49, 0.49),  # below everywhere -> none
+    }
+    got = forecast(ships(proxies), plan(shares), [1001], AS_OF)
+    assert (got.baseline_units == 10.0).all()
+    expected = {0: (4.0, True), 1: (2.0, True), 2: (4.0, True), 3: (2.0, True), 4: (1.0, False)}
+    for k, (lift, planned) in expected.items():
+        row = one(got, FUTURE[k])
+        assert (row["lift"], row["promo_planned"], row["forecast_units"]) == (lift, planned, 10.0 * lift)
+    assert got.promo_planned.sum() == 4
+    assert_product_rule(got)
+
+
+def test_display_share_alone_is_strong():
+    proxies, shares = kind_history()
+    got = forecast(ships(proxies), plan(shares | {FUTURE[0]: (0.0, 0.7, 0.0)}), [1001], AS_OF)
+    assert one(got, FUTURE[0])["lift"] == 4.0
+
+
+def test_kind_absent_from_history_uses_combined_lift():
+    weeks = window_weeks()
+    strong_only = {weeks[2]: 30, weeks[7]: 50}  # ratios 3, 5 -> 4
+    proxies = {w: 10 for w in weeks} | strong_only
+    shares = {w: (0.0, 0.9, 0.0) for w in strong_only} | {FUTURE[0]: (0.0, 0.0, 0.9), FUTURE[1]: (0.9, 0, 0)}
+    got = forecast(ships(proxies), plan(shares), [1001], AS_OF)
+    assert one(got, FUTURE[0])["lift"] == 4.0 and one(got, FUTURE[0])["forecast_units"] == 40.0
+    assert one(got, FUTURE[1])["lift"] == 4.0
+    # Price-only history: a strong-planned week falls back to the combined (= price) lift.
+    price_only = {weeks[2]: 20, weeks[7]: 20, AS_OF - 20 * WEEK: 50}  # ratios 2, 2, 5 -> 2
+    proxies = {w: 10 for w in weeks} | price_only
+    shares = {w: (0.0, 0.0, 0.9) for w in price_only} | {FUTURE[0]: (1.0, 0.0, 0.0)}
+    got = forecast(ships(proxies), plan(shares), [1001], AS_OF)
+    assert one(got, FUTURE[0])["lift"] == 2.0
+    assert_product_rule(got)
+
+
+def test_no_promotion_history_or_zero_baseline_gives_lift_one_for_both_kinds():
+    weeks = window_weeks()
+    future = {FUTURE[0]: (1.0, 0.0, 0.0), FUTURE[1]: (0.0, 0.0, 1.0)}
+    none = forecast(ships({w: 10 for w in weeks}), plan(future), [1001], AS_OF)
+    assert (none.lift == 1.0).all() and (none.forecast_units == 10.0).all()
+    assert none.promo_planned.sum() == 2
+    zero = {w: 0 for w in weeks} | {weeks[3]: 50, weeks[5]: 70}
+    shares = {weeks[3]: (1.0, 0, 0), weeks[5]: (0, 0, 1.0)} | future
+    got = forecast(ships(zero), plan(shares), [1001], AS_OF)
+    assert (got.baseline_units == 0.0).all() and (got.lift == 1.0).all()
+    assert_product_rule(got)
+
+
+def recent_history():
+    """Window proxies k+1 at weeks[k]; weeks[10] has no proxy; weeks[11] is a strong week of 100."""
+    weeks = window_weeks()
+    proxies = {w: k + 1 for k, w in enumerate(weeks) if k != 10} | {weeks[11]: 100}
+    shares = {weeks[11]: (1.0, 0.0, 0.0), FUTURE[0]: (1.0, 0.0, 0.0)}
+    return ships(proxies), plan(shares)
+
+
+def test_baseline_uses_most_recent_n_plain_weeks(monkeypatch):
+    s, p = recent_history()
+    # Plain weeks with a proxy, newest first: 13, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 (11 weeks).
+    monkeypatch.setattr(fc, "BASELINE_WEEKS", 3)
+    got = forecast(s, p, [1001], AS_OF)
+    assert (got.baseline_units == 10.0).all()  # median(13, 10, 9)
+    assert one(got, FUTURE[0])["lift"] == 10.0 and one(got, FUTURE[0])["forecast_units"] == 100.0
+    assert_product_rule(got)
+    monkeypatch.setattr(fc, "BASELINE_WEEKS", 5)
+    assert (forecast(s, p, [1001], AS_OF).baseline_units == 9.0).all()  # median(13, 10, 9, 8, 7)
+    monkeypatch.setattr(fc, "BASELINE_WEEKS", 4)
+    assert (forecast(s, p, [1001], AS_OF).baseline_units == 9.5).all()  # median(13, 10, 9, 8)
+
+
+def test_fewer_plain_weeks_than_n_uses_all_of_them(monkeypatch):
+    s, p = recent_history()
+    monkeypatch.setattr(fc, "BASELINE_WEEKS", 13)
+    got = forecast(s, p, [1001], AS_OF)
+    assert (got.baseline_units == 6.0).all()  # median of 1..10 and 13
+    assert one(got, FUTURE[0])["lift"] == 100.0 / 6.0
+    assert_product_rule(got)
+
+
+def test_monkeypatched_baseline_weeks_changes_output(monkeypatch):
+    s, p = recent_history()
+    before = forecast(s, p, [1001], AS_OF)
+    monkeypatch.setattr(fc, "BASELINE_WEEKS", 3)
+    after = forecast(s, p, [1001], AS_OF)
+    assert not before.baseline_units.equals(after.baseline_units)
+
+
+def test_no_plain_weeks_falls_back_to_all_window_weeks_for_any_n(monkeypatch):
+    weeks = window_weeks()
+    proxies = {weeks[0]: 10, weeks[1]: 20, weeks[2]: 30, weeks[3]: 40}
+    shares = {weeks[0]: (1.0, 0, 0), weeks[1]: (0, 0, 1.0), weeks[2]: (0, 1.0, 0), weeks[3]: (0, 0, 0.6)}
+    monkeypatch.setattr(fc, "BASELINE_WEEKS", 3)
+    got = forecast(ships(proxies), plan(shares), [1001], AS_OF)
+    assert (got.baseline_units == 25.0).all()
 
 
 @pytest.mark.parametrize("name", ["cpfr.retailer", "data/retailer", "data/raw"])
