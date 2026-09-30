@@ -191,6 +191,16 @@ def test_every_origin_aborted_exits_1_and_still_writes(tmp_path):
         assert g["cells"] == 0 and all(g[f] == {"wape": None, "bias": None} for f in FORECASTS)
 
 
+def test_no_origin_exits_1_and_still_writes(tmp_path):
+    # 20 weeks: the latest origin (week 7) has fewer than 13 sales weeks, so there is no origin.
+    raw = _raw(narrow_until=0)
+    data_dir = _build(tmp_path, raw[raw.week_end_date < WEEKS[20]])
+    assert backtest.main([str(data_dir)]) == 1
+    text, summary = _outputs(data_dir)
+    assert text.splitlines() == [",".join(COLUMNS)]
+    assert (summary["origins"], summary["scored_origins"], summary["cells"]) == ([], 0, 0)
+
+
 def test_missing_input_exits_2(tmp_path, capsys):
     data_dir = _build(tmp_path, _raw(narrow_until=13))
     (data_dir / "manufacturer" / "promo_plan.parquet").unlink()
