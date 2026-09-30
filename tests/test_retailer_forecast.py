@@ -3,12 +3,19 @@
 import pandas as pd
 import pytest
 
-from cpfr.evaluation.tune import CANDIDATES
+from cpfr.evaluation.tune import LEVEL_WEIGHTS
 from cpfr.retailer import forecast as fc
 from cpfr.retailer import policy
 from cpfr.retailer.store import RetailerStore
 
 AS_OF = pd.Timestamp("2020-06-28")
+MODULE_LEVEL_WEIGHT = fc.LEVEL_WEIGHT  # read before any test pins it
+
+
+@pytest.fixture(autouse=True)
+def current_model(monkeypatch):
+    """Pin the level blend off (the decision 0009 model) so hand-computed numbers hold."""
+    monkeypatch.setattr(fc, "LEVEL_WEIGHT", 0.0)
 
 
 def week(k: int) -> pd.Timestamp:
@@ -38,8 +45,8 @@ def test_constants():
     assert fc.PROMO_THRESHOLD == 0.5
     assert fc.WINDOW_WEEKS == 13
     assert fc.HORIZON_WEEKS == 13
-    assert fc.BASELINE_WEEKS in CANDIDATES
-    assert fc.BASELINE_WEEKS == 13  # chosen on the dev origins (python -m cpfr.evaluation.tune)
+    assert fc.BASELINE_WEEKS == 13  # fixed; chosen on the dev origins in decision 0009
+    assert MODULE_LEVEL_WEIGHT in LEVEL_WEIGHTS  # a point of the tune grid
 
 
 def test_baseline_excludes_promo_weeks():
@@ -286,3 +293,155 @@ def test_monkeypatching_baseline_weeks_changes_output(monkeypatch):
     out3, ev3 = fc.forecast(rows, [1], AS_OF)
     assert ev3[0]["baseline_units"] == 10.0 and len(ev3[0]["weeks"]) == 3
     assert (out3.retailer_forecast == 10.0).all() and (out13.retailer_forecast == 100.0).all()
+
+
+# Level blend: baseline = LEVEL_WEIGHT * L + (1 - LEVEL_WEIGHT) * M, where L is the most
+# recent non-promo window week whose previous week is not a promo week.
+
+
+def weeks_of(evidence_entry):
+    return [w["week_end_date"] for w in evidence_entry["weeks"]]
+
+
+def test_level_blend_uses_most_recent_non_promo_week(monkeypatch):
+    monkeypatch.setattr(fc, "LEVEL_WEIGHT", 0.5)
+    rows = frame(
+        [
+            chain_row(1, -4, 100),
+            chain_row(1, -3, 80),
+            chain_row(1, -2, 500, feature=0.9),
+            chain_row(1, -1, 300),  # right after a promo: not the level week
+            chain_row(1, 0, 120),  # previous week -1 is not promo: level week
+        ]
+    )
+    out, evidence = fc.forecast(rows, [1], AS_OF)
+    # M = median(100, 80, 300, 120) = 110; L = 120; 0.5 * 120 + 0.5 * 110 = 115
+    assert evidence == [
+        {
+            "upc": 1,
+            "baseline_units": 115.0,
+            "weeks": [
+                {"week_end_date": week_str(-4), "units": 100},
+                {"week_end_date": week_str(-3), "units": 80},
+                {"week_end_date": week_str(-1), "units": 300},
+                {"week_end_date": week_str(0), "units": 120},
+            ],
+        }
+    ]
+    assert len(out) == 13
+    assert list(out.week_end_date) == [week(k) for k in range(1, 14)]
+    assert (out.retailer_forecast == 115.0).all()
+
+
+def test_level_week_skips_week_right_after_promo(monkeypatch):
+    monkeypatch.setattr(fc, "LEVEL_WEIGHT", 0.25)
+    rows = frame(
+        [chain_row(1, -3, 100), chain_row(1, -2, 40), chain_row(1, -1, 500, tpr=0.5), chain_row(1, 0, 300)]
+    )
+    out, evidence = fc.forecast(rows, [1], AS_OF)
+    # M = median(100, 40, 300) = 100; week 0 follows a promo, so L = week -2 = 40
+    # 0.25 * 40 + 0.75 * 100 = 85
+    assert evidence[0]["baseline_units"] == 85.0
+    assert weeks_of(evidence[0]) == [week_str(-3), week_str(-2), week_str(0)]
+    assert (out.retailer_forecast == 85.0).all()
+
+
+@pytest.mark.parametrize(("outside_promo", "expected"), [(True, 45.0), (False, 60.0)])
+def test_previous_week_outside_window_is_judged_from_chain_rows(monkeypatch, outside_promo, expected):
+    monkeypatch.setattr(fc, "LEVEL_WEIGHT", 1.0)
+    rows = frame(
+        [
+            chain_row(1, -13, 999, feature=1.0 if outside_promo else 0.0),  # outside the window
+            chain_row(1, -12, 60),
+            chain_row(1, -11, 900, display=0.7),
+            chain_row(1, -10, 30),  # right after a promo
+        ]
+    )
+    out, evidence = fc.forecast(rows, [1], AS_OF)
+    # M = median(60, 30) = 45. Week -12 is the level week only when week -13 is not promo;
+    # with LEVEL_WEIGHT = 1 the baseline is then L = 60, otherwise there is no L and it stays M.
+    assert evidence[0]["baseline_units"] == expected
+    assert weeks_of(evidence[0]) == [week_str(-12), week_str(-10)]
+    assert (out.retailer_forecast == expected).all()
+
+
+def test_missing_previous_week_row_counts_as_not_promo(monkeypatch):
+    monkeypatch.setattr(fc, "LEVEL_WEIGHT", 0.5)
+    # Week -1 has no row (suppressed by ① or no sales): week 0 is still a level week.
+    rows = frame([chain_row(1, -3, 500, feature=0.6), chain_row(1, -2, 40), chain_row(1, 0, 70)])
+    _, evidence = fc.forecast(rows, [1], AS_OF)
+    # M = median(40, 70) = 55; L = 70; 0.5 * 70 + 0.5 * 55 = 62.5
+    assert evidence[0]["baseline_units"] == 62.5
+    assert weeks_of(evidence[0]) == [week_str(-2), week_str(0)]
+
+
+def test_evidence_weeks_are_median_weeks_plus_level_week(monkeypatch):
+    monkeypatch.setattr(fc, "BASELINE_WEEKS", 2)
+    rows = frame(
+        [
+            chain_row(1, -5, 10),
+            chain_row(1, -4, 20),
+            chain_row(1, -3, 900, feature=1.0),
+            chain_row(1, -2, 50),  # right after a promo
+            chain_row(1, -1, 800, tpr=0.8),
+            chain_row(1, 0, 60),  # right after a promo
+        ]
+    )
+    _, off = fc.forecast(rows, [1], AS_OF)
+    # M uses the 2 most recent non-promo weeks -2, 0 -> 55; no blend at LEVEL_WEIGHT = 0
+    assert off[0]["baseline_units"] == 55.0
+    assert weeks_of(off[0]) == [week_str(-2), week_str(0)]
+
+    monkeypatch.setattr(fc, "LEVEL_WEIGHT", 0.5)
+    out, on = fc.forecast(rows, [1], AS_OF)
+    # L = week -4 (20): weeks 0 and -2 follow promos. 0.5 * 20 + 0.5 * 55 = 37.5
+    assert on == [
+        {
+            "upc": 1,
+            "baseline_units": 37.5,
+            "weeks": [
+                {"week_end_date": week_str(-4), "units": 20},
+                {"week_end_date": week_str(-2), "units": 50},
+                {"week_end_date": week_str(0), "units": 60},
+            ],
+        }
+    ]
+    assert (out.retailer_forecast == 37.5).all()
+
+
+def test_no_blend_when_every_window_week_is_promo(monkeypatch):
+    monkeypatch.setattr(fc, "LEVEL_WEIGHT", 1.0)
+    rows = frame([chain_row(1, -2, 10, feature=1.0), chain_row(1, -1, 30, display=0.6), chain_row(1, 0, 20, tpr=0.7)])
+    out, evidence = fc.forecast(rows, [1], AS_OF)
+    assert evidence[0]["baseline_units"] == 20.0
+    assert [w["units"] for w in evidence[0]["weeks"]] == [10, 30, 20]
+    assert (out.retailer_forecast == 20.0).all()
+
+
+def test_no_blend_when_every_non_promo_week_follows_a_promo(monkeypatch):
+    monkeypatch.setattr(fc, "LEVEL_WEIGHT", 1.0)
+    rows = frame(
+        [
+            chain_row(1, -3, 700, feature=0.8),
+            chain_row(1, -2, 30),
+            chain_row(1, -1, 600, tpr=0.9),
+            chain_row(1, 0, 50),
+        ]
+    )
+    _, evidence = fc.forecast(rows, [1], AS_OF)
+    assert evidence[0]["baseline_units"] == 40.0  # M = median(30, 50); no L
+    assert weeks_of(evidence[0]) == [week_str(-2), week_str(0)]
+
+
+def test_level_weight_is_read_at_call_time(monkeypatch):
+    rows = frame([chain_row(1, -2, 10), chain_row(1, -1, 20), chain_row(1, 0, 90)])
+    _, before = fc.forecast(rows, [1], AS_OF)
+    assert before[0]["baseline_units"] == 20.0
+    monkeypatch.setattr(fc, "LEVEL_WEIGHT", 0.5)
+    _, after = fc.forecast(rows, [1], AS_OF)
+    assert after[0]["baseline_units"] == 55.0  # 0.5 * 90 + 0.5 * 20
+    assert weeks_of(after[0]) == weeks_of(before[0])
+
+
+def test_level_weight_default_is_in_range():
+    assert 0.0 <= fc.LEVEL_WEIGHT <= 1.0

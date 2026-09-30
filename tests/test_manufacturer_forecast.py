@@ -19,6 +19,7 @@ AS_OF = dt.date(2011, 1, 26)
 WEEK = dt.timedelta(days=7)
 COLUMNS = ["upc", "week_end_date", "forecast_units", "baseline_units", "lift", "promo_planned"]
 FUTURE = [AS_OF + k * WEEK for k in range(1, 14)]
+MODULE_SWITCHES = (fc.LIFT_BASE, fc.POST_PROMO, fc.LEVEL_WEIGHT)  # read before any test pins them
 
 
 def window_weeks():
@@ -44,6 +45,19 @@ def no_plan():
     return plan({})
 
 
+def pin(monkeypatch, lift_base="current", post_promo=False, level_weight=0.0):
+    """Set the three switch constants; the defaults are the model of decision 0009."""
+    monkeypatch.setattr(fc, "LIFT_BASE", lift_base)
+    monkeypatch.setattr(fc, "POST_PROMO", post_promo)
+    monkeypatch.setattr(fc, "LEVEL_WEIGHT", level_weight)
+
+
+@pytest.fixture(autouse=True)
+def current_model(monkeypatch):
+    """Hand-computed numbers below assume the 0009 model unless a test switches a constant itself."""
+    pin(monkeypatch)
+
+
 def one(frame, week):
     [row] = frame[pd.to_datetime(frame.week_end_date) == pd.Timestamp(week)].to_dict("records")
     return row
@@ -52,8 +66,15 @@ def one(frame, week):
 def test_constants():
     assert PROMO_THRESHOLD == 0.5
     assert WINDOW_WEEKS == 13 and HORIZON_WEEKS == 13
-    assert BASELINE_WEEKS in CANDIDATES
-    assert BASELINE_WEEKS == 13  # chosen on the dev origins (python -m cpfr.evaluation.tune)
+    assert BASELINE_WEEKS == 13  # fixed; chosen on the dev origins in decision 0009
+    assert MODULE_SWITCHES in CANDIDATES  # the switches hold a point of the tune grid
+
+
+def test_switch_constants_are_in_range():
+    lift_base, post_promo, level_weight = MODULE_SWITCHES
+    assert lift_base in ("current", "per_week")
+    assert isinstance(post_promo, bool)
+    assert isinstance(level_weight, float) and 0.0 <= level_weight <= 1.0
 
 
 def assert_product_rule(frame):
@@ -317,3 +338,202 @@ def test_module_has_no_forbidden_reference(name):
     import inspect
 
     assert name not in inspect.getsource(fc)
+
+
+# --- switches: level blend, per-week lift base, post-promotion factor -----------------------------
+
+
+def ago(k):
+    """The sales week k weeks before the as-of week."""
+    return AS_OF - k * WEEK
+
+
+def assert_product(frame):
+    assert (frame.forecast_units == frame.baseline_units * frame.lift).all()
+
+
+def test_level_blend_of_median_and_latest_level_week(monkeypatch):
+    # M = median(10 x 12, 20) = 10; L = the as-of week (20). The previous week has a plan row below
+    # the threshold, which is not a promotion, so the as-of week is still a level week.
+    s = ships({ago(k): 10 for k in range(1, 13)} | {ago(0): 20})
+    p = plan({ago(1): (0.0, 0.0, 0.3)})
+    for weight, expected in ((0.0, 10.0), (0.25, 12.5), (0.5, 15.0), (1.0, 20.0)):
+        pin(monkeypatch, level_weight=weight)
+        got = forecast(s, p, [1001], AS_OF)
+        assert (got.baseline_units == expected).all() and (got.lift == 1.0).all()
+        assert_product(got)
+
+
+def test_level_week_skips_a_post_promotion_week(monkeypatch):
+    # ago(1) is strong, so ago(0) (30) is a post-promotion week: L = ago(2) (16).
+    # M = median(30, 16, 10 x 10) = 10.
+    s = ships({ago(0): 30, ago(1): 50, ago(2): 16} | {ago(k): 10 for k in range(3, 13)})
+    p = plan({ago(1): (1.0, 0.0, 0.0)})
+    pin(monkeypatch, level_weight=0.5)
+    assert (forecast(s, p, [1001], AS_OF).baseline_units == 13.0).all()
+    pin(monkeypatch, level_weight=1.0)
+    assert (forecast(s, p, [1001], AS_OF).baseline_units == 16.0).all()
+
+
+def test_no_level_week_means_median_only(monkeypatch):
+    pin(monkeypatch, level_weight=1.0)
+    # Every plain week follows a promotion: M = median(12, 14) = 13, no L.
+    s = ships({ago(3): 40, ago(2): 12, ago(1): 40, ago(0): 14})
+    p = plan({ago(3): (1.0, 0, 0), ago(1): (0, 0, 1.0)})
+    assert (forecast(s, p, [1001], AS_OF).baseline_units == 13.0).all()
+    # Every window week is a promotion: M = median of the whole window = 20, no L.
+    s = ships({ago(0): 10, ago(1): 20, ago(2): 30})
+    p = plan({ago(k): (0, 0, 0.9) for k in range(3)})
+    assert (forecast(s, p, [1001], AS_OF).baseline_units == 20.0).all()
+
+
+def level_shift_history(post_value=10):
+    """Plain 10 in the last 14 weeks (strong 40 at ago(5)), plain 20 before (strong 60 at ago(15)).
+
+    Current baseline 10. Baseline at ago(6): median(10 x 8, 20 x 4) = 10; at ago(16): 20.
+    ago(4) and ago(14) are the post-promotion weeks.
+    """
+    proxies = {ago(k): 10 for k in range(14)} | {ago(k): 20 for k in range(14, 26)}
+    proxies |= {ago(5): 40, ago(15): 60, ago(4): post_value}
+    shares = {ago(5): (1.0, 0, 0), ago(15): (1.0, 0, 0), FUTURE[0]: (1.0, 0, 0), FUTURE[2]: (0, 0, 0.9)}
+    return ships(proxies), plan(shares)
+
+
+def test_per_week_lift_divides_by_the_baseline_of_that_week(monkeypatch):
+    s, p = level_shift_history()
+    got = forecast(s, p, [1001], AS_OF)  # current: median(40/10, 60/10) = 5
+    assert one(got, FUTURE[0])["lift"] == 5.0 and one(got, FUTURE[2])["lift"] == 5.0
+    pin(monkeypatch, lift_base="per_week")
+    got = forecast(s, p, [1001], AS_OF)  # median(40/10, 60/20) = 3.5; price falls back to combined
+    assert (got.baseline_units == 10.0).all()
+    assert (one(got, FUTURE[0])["lift"], one(got, FUTURE[0])["forecast_units"]) == (3.5, 35.0)
+    assert one(got, FUTURE[2])["lift"] == 3.5
+    assert (got.lift[~got.promo_planned] == 1.0).all()
+    assert_product(got)
+
+
+def test_per_week_skips_weeks_without_an_earlier_baseline(monkeypatch):
+    pin(monkeypatch, lift_base="per_week")
+    # ago(20) strong has no proxy in its own window (ago(33)..ago(21)): skipped.
+    # ago(5) price: 20 / 10 = 2 -> strong falls back to the combined 2.
+    base = {ago(k): 10 for k in range(13)}
+    s = ships(base | {ago(5): 20, ago(20): 60})
+    p = plan({ago(5): (0, 0, 1.0), ago(20): (1.0, 0, 0), FUTURE[0]: (1.0, 0, 0), FUTURE[1]: (0, 0, 1.0)})
+    got = forecast(s, p, [1001], AS_OF)
+    assert (one(got, FUTURE[0])["lift"], one(got, FUTURE[1])["lift"]) == (2.0, 2.0)
+    pin(monkeypatch, lift_base="current")
+    got = forecast(s, p, [1001], AS_OF)
+    assert (one(got, FUTURE[0])["lift"], one(got, FUTURE[1])["lift"]) == (6.0, 2.0)
+    # Every promotion week skipped -> lift 1.
+    pin(monkeypatch, lift_base="per_week")
+    got = forecast(ships(base | {ago(20): 60}), plan({ago(20): (1.0, 0, 0), FUTURE[0]: (1.0, 0, 0)}), [1001], AS_OF)
+    assert (got.lift == 1.0).all()
+
+
+def test_per_week_lift_with_a_zero_current_baseline_still_forecasts_zero(monkeypatch):
+    pin(monkeypatch, lift_base="per_week")
+    # Baseline at ago(21) = 10, so the strong lift is 60 / 10 = 6, but the current baseline is 0.
+    proxies = {ago(k): 0 for k in range(13)} | {ago(k): 10 for k in range(21, 26)} | {ago(20): 60}
+    got = forecast(ships(proxies), plan({ago(20): (1.0, 0, 0), FUTURE[0]: (1.0, 0, 0)}), [1001], AS_OF)
+    assert one(got, FUTURE[0])["lift"] == 6.0
+    assert (got.baseline_units == 0.0).all() and (got.forecast_units == 0.0).all()
+
+
+def post_history(upc=1001):
+    """Plain 8; strong 40 at ago(6) and ago(10); post-promotion weeks ago(5) = 12 and ago(9) = 10.
+
+    Baseline median(8 x 9, 10, 12) = 8, strong lift 5, post-promotion ratios 1.5 and 1.25 -> 1.375.
+    """
+    proxies = {ago(k): 8 for k in range(13)} | {ago(6): 40, ago(10): 40, ago(5): 12, ago(9): 10}
+    return ships(proxies, upc), {ago(6): (1.0, 0, 0), ago(10): (1.0, 0, 0)}
+
+
+def test_post_promotion_factor_per_upc(monkeypatch):
+    s, shares = post_history()
+    p = plan(shares | {FUTURE[0]: (1.0, 0, 0)})
+    got = forecast(s, p, [1001], AS_OF)
+    assert one(got, FUTURE[1])["lift"] == 1.0  # POST_PROMO off: a week without a promotion has lift 1
+    pin(monkeypatch, post_promo=True)
+    got = forecast(s, p, [1001], AS_OF)
+    assert (got.baseline_units == 8.0).all()
+    assert (one(got, FUTURE[0])["lift"], one(got, FUTURE[0])["forecast_units"]) == (5.0, 40.0)
+    row = one(got, FUTURE[1])
+    assert (row["lift"], row["forecast_units"], row["promo_planned"]) == (1.375, 11.0, False)
+    assert (got.lift[got.week_end_date > pd.Timestamp(FUTURE[1])] == 1.0).all()
+    assert_product(got)
+
+
+def test_post_promotion_factor_on_the_week_after_a_promoted_as_of_week(monkeypatch):
+    pin(monkeypatch, post_promo=True)
+    _, shares = post_history()
+    s = ships({ago(k): 8 for k in range(1, 13)} | {ago(6): 40, ago(10): 40, ago(5): 12, ago(9): 10, ago(0): 40})
+    got = forecast(s, plan(shares | {ago(0): (1.0, 0, 0)}), [1001], AS_OF)
+    row = one(got, FUTURE[0])
+    assert (row["baseline_units"], row["lift"], row["forecast_units"], row["promo_planned"]) == (8.0, 1.375, 11.0, False)
+    assert_product(got)
+
+
+def pooled_inputs():
+    """1001 (post ratios 1.5, 1.25), 1002 (flat 20, no post-promotion history), 1003 (post ratio 2).
+
+    1003: plain 10 except strong 30 at ago(3) and post-promotion 20 at ago(2); baseline 10.
+    1002 is strong in the first forecast week, so the second one is a post-promotion week.
+    """
+    s1, shares1 = post_history(1001)
+    s2 = ships({ago(k): 20 for k in range(13)}, upc=1002)
+    s3 = ships({ago(k): 10 for k in range(13)} | {ago(3): 30, ago(2): 20}, upc=1003)
+    p = pd.concat(
+        [plan(shares1, 1001), plan({FUTURE[0]: (1.0, 0, 0)}, 1002), plan({ago(3): (1.0, 0, 0)}, 1003)],
+        ignore_index=True,
+    )
+    return pd.concat([s1, s2, s3], ignore_index=True), p
+
+
+def test_post_promotion_factor_falls_back_to_all_shipment_upcs_whatever_upcs_asked(monkeypatch):
+    pin(monkeypatch, post_promo=True)
+    s, p = pooled_inputs()
+    alone = forecast(s, p, [1002], AS_OF)
+    row = one(alone, FUTURE[1])
+    assert (row["lift"], row["forecast_units"]) == (1.5, 30.0)  # median(1.5, 1.25, 2)
+    everything = forecast(s, p, [1001, 1002, 1003], AS_OF)
+    pd.testing.assert_frame_equal(alone, everything[everything.upc == 1002].reset_index(drop=True))
+    assert_product(everything)
+    # Only 1002 in the input: no post-promotion week anywhere -> 1.
+    only = forecast(s[s.upc == 1002], p, [1002], AS_OF)
+    assert one(only, FUTURE[1])["lift"] == 1.0
+
+
+def test_post_promotion_factor_with_per_week_base(monkeypatch):
+    s, p = level_shift_history(post_value=12)
+    p = pd.concat([p, plan({FUTURE[1]: (0, 0, 0)})], ignore_index=True)  # a plan row of kind none
+    pin(monkeypatch, post_promo=True)
+    # current: median(12/10, 20/10) = 1.6
+    assert one(forecast(s, p, [1001], AS_OF), FUTURE[1])["lift"] == pytest.approx(1.6)
+    pin(monkeypatch, lift_base="per_week", post_promo=True)
+    # ago(4): 12 / baseline at ago(5) (10); ago(14): 20 / baseline at ago(15) (20) -> median(1.2, 1) = 1.1
+    got = forecast(s, p, [1001], AS_OF)
+    row = one(got, FUTURE[1])
+    assert row["lift"] == pytest.approx(1.1) and not row["promo_planned"]  # promo_planned: strong or price only
+    assert_product(got)
+
+
+def test_post_promotion_weeks_without_a_base_fall_back_to_the_pool(monkeypatch):
+    pin(monkeypatch, lift_base="per_week", post_promo=True)
+    s, p = pooled_inputs()
+    # 1002 gets an old post-promotion week ago(19) whose base week ago(20) (planned, no proxy) has no
+    # baseline: skipped, so 1002 still uses the pool. 1001: 12/8, 10/8 (bases at ago(6), ago(10) are 8);
+    # 1003: 20 / baseline at ago(3) (10) = 2.
+    s = pd.concat([s, ships({ago(19): 99}, upc=1002)], ignore_index=True)
+    p = pd.concat([p, plan({ago(20): (1.0, 0, 0)}, 1002)], ignore_index=True)
+    assert one(forecast(s, p, [1002], AS_OF), FUTURE[1])["lift"] == 1.5
+
+
+def test_all_switches_ignore_shipments_after_as_of_plus_7(monkeypatch):
+    pin(monkeypatch, lift_base="per_week", post_promo=True, level_weight=0.5)
+    s, p = pooled_inputs()
+    later = pd.concat(
+        [ships({AS_OF + WEEK: 900, AS_OF + 2 * WEEK: 900}, upc=u) for u in (1001, 1002, 1003)], ignore_index=True
+    )
+    got = forecast(pd.concat([s, later], ignore_index=True), p, [1001, 1002, 1003], AS_OF)
+    pd.testing.assert_frame_equal(got, forecast(s, p, [1001, 1002, 1003], AS_OF))
+    assert_product(got)

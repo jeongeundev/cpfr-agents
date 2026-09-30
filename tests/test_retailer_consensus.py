@@ -29,6 +29,13 @@ from starlette.responses import JSONResponse
 from cpfr.retailer import audit, consensus, forecast, planner, policy
 from cpfr.retailer.store import RetailerStore
 
+
+@pytest.fixture(autouse=True)
+def current_retailer_model(monkeypatch):
+    """Pin the retailer level blend off (the decision 0009 model) so hand-computed numbers hold."""
+    monkeypatch.setattr(forecast, "LEVEL_WEIGHT", 0.0)
+
+
 TOKEN = "consensus-token"
 URL = "http://manufacturer.test"
 NAME = "KELLOGG"

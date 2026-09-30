@@ -164,8 +164,8 @@ uv run python -m cpfr.evaluation.tune       # 앞 구간(2010 이전) 7개 시�
 uv run python -m cpfr.evaluation.backtest   # 종료 코드 0 채점 완료, 1 채점된 시점 없음, 2 입력 파일 없음
 ```
 
-- `tune` 은 기준선 주 수 후보(3, 5, 8, 13)마다 앞 구간 시점을 돌려 `data/evaluation/tune/summary.json` 에 후보별 성적과 조직별로 고른 값(`chosen`)을 쓴다. 코드는 고치지 않는다. 고른 값은 사람이 `src/cpfr/retailer/forecast.py`·`src/cpfr/manufacturer/forecast.py` 의 `BASELINE_WEEKS` 에 옮긴다. 5초 남짓 걸린다.
-- 순서: 조정값을 바꿀 때는 `tune` → 상수 고정 → `backtest` 한 번(engineering-notes 체크리스트).
+- `tune` 은 예측 스위치 후보 20개(제조사 `LIFT_BASE` 2 × `POST_PROMO` 2 × `LEVEL_WEIGHT` 5, 유통사 `LEVEL_WEIGHT` 는 후보와 같은 값)마다 앞 구간 시점을 돌려 `data/evaluation/tune/summary.json` 에 후보별 성적, 방식별 최선(`by_method`), 조직별로 고른 값(`chosen`)을 쓴다. 코드는 고치지 않는다. 고른 값은 사람이 `src/cpfr/manufacturer/forecast.py` 의 `LIFT_BASE`·`POST_PROMO`·`LEVEL_WEIGHT` 와 `src/cpfr/retailer/forecast.py` 의 `LEVEL_WEIGHT` 에 옮긴다. 140번 실행이지만 30초 남짓 걸린다.
+- 순서: 조정값을 바꿀 때는 `tune` → 상수 고정 → 이전 `backtest/` 복사 → `backtest` 한 번 → (기준선이 바뀌었으면) `lift`(engineering-notes 체크리스트).
 
 - 11개 시점을 차례로 돌아 1분 안쪽으로 끝난다. 표준 오류에 ADK 로그("Skipping missing token usage metadata…", "Dispatcher task…")가 시점마다 나오지만 정상이다.
 - 결과: `data/evaluation/backtest/cells.csv`(칸별 값), `summary.json`(지표, 표준 출력에도 같은 내용). 실행마다 덮어쓴다. 커밋하지 않는다.

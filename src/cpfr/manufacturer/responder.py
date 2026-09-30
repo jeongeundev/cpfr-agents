@@ -14,8 +14,9 @@ are bound when the tools are built, so no tool argument can change them.
 
 The effective as-of week is the configured one, or the last shipment week when none is set;
 the plan horizon ends 91 days after it. The forecast reads its inputs independently of the
-requested period (store default shipment bound, whole plan) and is cut to the period only in
-`policy.compute`, so a cell has the same value whatever period is asked. Audit lines report the configured as-of (null if unset).
+requested period and UPCs (store default shipment bound, whole plan, every own UPC); it forecasts
+the requested UPCs and is cut to the period only in `policy.compute`, so a cell has the same value
+whatever period or UPC combination is asked. Audit lines report the configured as-of (null if unset).
 
 Per-task result collection: the server enters `task_results()` around each A2A task's run.
 Inside it, each request tool appends {request, params: {upcs, start, end}, decision, reason,
@@ -106,8 +107,12 @@ def build_responder_tools(requester: str, data_dir: Path | str, as_of: dt.date |
         if decision == "allow":
             if kind == policy.FORECAST:
                 # Inputs ignore the requested period; compute() cuts it. decide() checked ownership.
+                # Inputs cover every own UPC (the pooled post-promotion factor reads them all), so a
+                # UPC's rows do not depend on the other requested UPCs and match the server's recheck.
                 upcs = [policy.parse_upc(u) for u in params["upcs"] or []] or own_upcs
-                frame = forecast.forecast(store.shipments(upcs=upcs), store.promo_plan(upcs=upcs), upcs, effective)
+                frame = forecast.forecast(
+                    store.shipments(upcs=own_upcs), store.promo_plan(upcs=own_upcs), upcs, effective
+                )
             else:
                 read = store.promo_plan if kind == policy.PROMO_PLAN else store.shipments
                 # Own UPCs only: compute() cannot recheck ownership. decide() validated the dates.

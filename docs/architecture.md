@@ -40,11 +40,11 @@ data/raw/transactions  ──cpfr.data.backtest.split──▶ (학습 구간, �
 | `agents/manufacturer/agent.py` | 제조사 담당자 에이전트의 ADK 실행 진입점 | `cpfr.manufacturer.agent` 에 의존 |
 | `cpfr.manufacturer.policy` | 제조사 반출 정책. `decide`(계획·출고 없이 판정)와 `compute`(범위 자르기) | 순수 함수. DataFrame 입력 |
 | `cpfr.manufacturer.audit` | 제조사 판정 한 건을 JSON 한 줄로 추가 | → `data/manufacturer/audit.jsonl` |
-| `cpfr.manufacturer.forecast` | 제조사 예측(출고 한 주 당긴 판매 대리값의 기준선 × 계획 판촉 종류별 배수). 순수 함수 | DataFrame 입력. responder·server 가 같은 함수를 부름 |
+| `cpfr.manufacturer.forecast` | 제조사 예측(출고 한 주 당긴 판매 대리값의 기준선(최근 수준 섞음) × 계획 판촉 종류별 배수(판촉 주마다 그때 기준선으로 잼)). 순수 함수 | DataFrame 입력. responder·server 가 같은 함수를 부름 |
 | `cpfr.manufacturer.responder` | 제조사 응대 에이전트. 도구 4개(자사 상품 목록, 계획, 출고, 예측), 판정 → 조회 → 감사 → 반환 | store, policy, forecast, audit 에 의존 |
 | `cpfr.manufacturer.server` | 제조사 응대 에이전트의 A2A 서버. 토큰 하나(이 유통사), 401 + 감사, 텍스트만 모델로, 완료/실패만. 합의 메시지는 모델 없이 수신 검사 → `data/manufacturer/consensus/` 저장 | responder, forecast, audit 에 의존. a2a-sdk + ADK Runner |
 | `cpfr.retailer.stockout` | 유통사 결품 추정(판매가 끊긴 뒤 1~4번째 빈 주의 매장 기준선 × 같은 주 변화율). 직원 쪽 전용 순수 함수, 응대 쪽은 import 하지 않음. 예측·반출에 아직 연결하지 않음 | 매장별 POS 프레임 입력 |
-| `cpfr.retailer.forecast` | 유통사 예측(① 결과의 비판촉 주 기준선)과 근거. 순수 함수 | ① `policy.compute` 결과 프레임 입력 |
+| `cpfr.retailer.forecast` | 유통사 예측(① 결과의 비판촉 주 기준선에 최근 수준을 섞음)과 근거. 순수 함수 | ① `policy.compute` 결과 프레임 입력 |
 | `cpfr.retailer.consensus` | 합의 절차(유통사 예측 → 제조사 예측·계획 질문 → 규칙 → 감사 → 전송 → 저장)와 명령어 `python -m cpfr.retailer.consensus` | store, policy, forecast, audit 에 의존. 질문·전송 함수는 planner 가 인자로 넘김 → `data/retailer/consensus/` |
 | `cpfr.retailer.planner` | 유통사 담당자 에이전트. 자기 판매 조회, 제조사 질문 도구(문장 틀, 경쟁사 UPC 차단, 결과 표만 받음), 합의 실행 도구 `run_consensus` | store, consensus 에 의존. 제조사 서버와는 A2A 로만 |
 | `agents/retailer_planner/agent.py` | 유통사 담당자 에이전트의 ADK 실행 진입점 | `cpfr.retailer.planner` 에 의존 |

@@ -116,9 +116,11 @@
 - `cpfr.manufacturer.forecast.PROMO_THRESHOLD` 와 `cpfr.retailer.forecast.PROMO_THRESHOLD`(둘 다 0.5). 조직 코드가 서로 import 하지 못해서다. 한쪽만 바꾸면 제조사 `promo_planned` 와 유통사가 계산한 판촉 여부가 어긋난다(합의는 유통사 계산만 쓰므로 숫자는 일관되지만 설명이 어긋난다). 바꿀 때는 두 상수와 두 경계 검사의 0.5 확인을 함께 바꾼다.
 
 **예측 상수는 호출 때 모듈 전역에서 읽어야 한다.**
-- 증상: 평가 `tune` 이 `BASELINE_WEEKS` 를 바꿔 끼워도 결과가 후보마다 같다.
-- 원인: 예측 함수가 상수를 기본 인자로 묶거나(`def forecast(..., n=BASELINE_WEEKS)`), 다른 모듈이 `from ... import BASELINE_WEEKS` 로 값을 복사해 쓰면, 모듈 속성을 바꿔도 그 값이 보이지 않는다.
-- 대응: 두 `forecast` 함수 본문에서 `BASELINE_WEEKS` 를 이름으로 읽는다. 두 예측 테스트에 monkeypatch 로 값을 바꾸면 결과가 바뀌는 테스트가 있다.
+- 증상: 평가 `tune` 이 예측 스위치를 바꿔 끼워도 결과가 후보마다 같다.
+- 대상 상수: 제조사 `LIFT_BASE`·`POST_PROMO`·`LEVEL_WEIGHT`, 유통사 `LEVEL_WEIGHT`(`tune` 이 바꿔 끼우는 넷)와 두 조직 `BASELINE_WEEKS`(지금은 바꿔 끼우지 않음).
+- 원인: 예측 함수가 상수를 기본 인자로 묶거나(`def forecast(..., n=BASELINE_WEEKS)`), 다른 모듈이 `from ... import LEVEL_WEIGHT` 로 값을 복사해 쓰면, 모듈 속성을 바꿔도 그 값이 보이지 않는다. 제조사의 그 주 기준선·직후 비율처럼 내부 함수가 따로 읽는 곳도 같다.
+- 대응: 두 `forecast` 함수와 그 내부 함수 본문에서 상수를 이름으로 읽는다. 두 예측 테스트에 monkeypatch 로 값을 바꾸면 결과가 바뀌는 테스트가 있다.
+- 반대 방향의 함정: 예측 숫자를 손 계산으로 박아 둔 테스트가 모듈 기본값에 기대면, 조정 뒤 상수를 고정할 때 깨진다. 그런 테스트는 자기가 가정하는 값을 monkeypatch 로 명시한다(결정 0013 전 기존 테스트는 0009 값 `current`·False·0.0 으로 고정).
 
 **합의 메시지의 `created_at` 은 UTC 오프셋이 있어야 한다.**
 - 증상: 오프셋 없는 시각(`datetime.utcnow().isoformat()`)을 보내면 제조사 수신이 `invalid_request` 로 거부한다.
@@ -184,7 +186,7 @@
 
 ## 추정 기준선의 성질
 
-- 판촉 효과 되찾기(결정 0010)에서 조용한 주의 반사실 기준선은 중앙값으로 약 3% 낮고(유통사·제조사), 절대 오차 중앙값은 11~12%, 같은 13주 창의 매장 단위 기준선은 9.7% 다. 새 추정 방법은 `python -m cpfr.evaluation.lift` 의 이 값들과 비교한다(미래 주를 보는 기준선과 비교하지 않는다).
+- 판촉 효과 되찾기(결정 0010)에서 조용한 주의 반사실 기준선은 1.5배 기준 중앙값으로 약 2% 낮고(유통사 -2.4%, 제조사 -2.0%), 절대 오차 중앙값은 유통사 9.5%, 제조사 11.4%, 같은 13주 창의 매장 단위 기준선은 9.7% 다(결정 0013 모델. 0009 모델은 약 3% 낮고 11~12%). 새 추정 방법은 `python -m cpfr.evaluation.lift` 의 이 값들과 비교한다(미래 주를 보는 기준선과 비교하지 않는다).
 - 결품 되찾기(결정 0011)에서 유통사 결품 추정(매장 기준선 × 같은 주 변화율)은 매장별 공백 WAPE 33~36%, 편향 -5%~+1% 이고, 매장 기준선만은 50~59% / 약 -40% 다(판촉 주 결품을 놓침). 판촉 아닌 공백에서는 매장 기준선만이 비슷하거나 조금 낫다. 새 결품 추정 방법은 `python -m cpfr.evaluation.stockout` 의 이 값들과 비교한다.
 - 원본의 실제 판촉 주 평균 판매 배수: Kellogg 3.3, Quaker 3.2, General Mills 2.3. 주입 lift 1.5 는 이보다 훨씬 약한 효과를 찾아내는 시험이다.
 
@@ -197,10 +199,10 @@
 4. 확인: `uv run pytest` 전체 통과, 실데이터가 있으면 `tests/test_build.py` 도 통과.
 
 **예측 모델·합의 규칙을 바꾼 뒤 평가를 다시 돌릴 때**
-0. 조정값을 고를 일이 있으면 먼저 `uv run python -m cpfr.evaluation.tune` 으로 앞 구간만 보고 고르고 코드에 고정한다. 그 전에는 실데이터가 닿는 환경에서 `backtest` 명령과 `tests/test_evaluation_realdata.py` 를 돌리지 않는다(뒤 구간 점수가 미리 계산된다). 게이트는 `uv run pytest --ignore=tests/test_evaluation_realdata.py`. 최종 백테스트 전에 이전 `data/evaluation/backtest/cells.csv` 를 따로 복사해 둔다(이전·이후 비교용).
+0. 조정값을 고를 일이 있으면 먼저 `uv run python -m cpfr.evaluation.tune` 으로 앞 구간만 보고 고르고 코드에 고정한다. 지금 격자는 제조사 `LIFT_BASE`(current, per_week) × `POST_PROMO`(False, True) × `LEVEL_WEIGHT`(0, 0.25, 0.5, 0.75, 1) 20개이고, 유통사 `LEVEL_WEIGHT` 는 후보와 같은 값으로 돈다. `chosen` 의 네 값을 두 모듈 상수에 옮긴다. 고정 뒤 합성 테스트가 깨지면 기대값을 바꾸지 말고 그 테스트에 가정한 상수를 monkeypatch 로 넣는다("예측 상수는 호출 때 모듈 전역에서 읽어야 한다"). 고정 전에는 실데이터가 닿는 환경에서 `backtest` 명령과 `tests/test_evaluation_realdata.py` 를 돌리지 않는다(뒤 구간 점수가 미리 계산된다). 게이트는 `uv run pytest --ignore=tests/test_evaluation_realdata.py`. 후보 격자·고르기 규칙을 바꾸는 일은 `tune` 을 돌리기 전에 끝낸다. 최종 백테스트 전에 이전 `data/evaluation/backtest/` 를 `backtest-<이전 결정 번호>/` 로 복사해 둔다(이전·이후 비교용).
 1. `uv run python -m cpfr.evaluation.backtest` 를 돌리고 종료 코드와 `origins[].status` 를 본다(중단 시점이 생기면 `reason` 을 문서에 적는다).
 2. `docs/evaluation.md` 의 표를 `summary.json` 에서 다시 옮기고(표시 반올림만), README 의 전체 WAPE 표를 맞춘다. 칸별 값은 옮기지 않는다.
 3. 판촉 문턱을 바꾸면 `cpfr.evaluation.metrics.is_promo` 도 따라 바뀐다(유통사 상수를 import). 제조사 상수는 따로 바꿔야 한다.
-4. 두 조직 기준선(`BASELINE_WEEKS`, 창, 대체 규칙)을 바꿨으면 `uv run python -m cpfr.evaluation.lift` 도 다시 돌려 `docs/evaluation.md` 의 "주입 정답 되찾기: 판촉 효과" 표와 README 문장을 갱신한다(두 조직 예측 함수를 직접 부르므로 결과가 바뀐다).
+4. 두 조직 기준선(`BASELINE_WEEKS`, `LEVEL_WEIGHT`, 수준 주 정의, 창, 대체 규칙)을 바꿨으면 이전 `lift/` 를 복사해 두고 `uv run python -m cpfr.evaluation.lift` 도 다시 돌려 `docs/evaluation.md` 의 "주입 정답 되찾기: 판촉 효과" 표와 README 문장을 갱신한다(두 조직 예측 함수를 직접 부르므로 결과가 바뀐다). 제조사 `LIFT_BASE`·`POST_PROMO` 만 바꿨으면 기준선이 그대로라 다시 돌리지 않는다.
 5. 결품 추정을 예측에 연결했거나 `cpfr.retailer.stockout` 의 규칙을 바꿨으면 `uv run python -m cpfr.evaluation.stockout` 을 다시 돌려 `docs/evaluation.md` 의 "주입 정답 되찾기: 결품" 표와 README 문장을 갱신한다.
 6. 확인: `uv run pytest` 전체 통과, 실데이터가 있으면 `tests/test_evaluation_realdata.py` 도 통과.

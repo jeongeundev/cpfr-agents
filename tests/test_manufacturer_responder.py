@@ -13,6 +13,7 @@ import pytest
 from google.adk.agents import LlmAgent
 
 from cpfr.manufacturer import audit, responder
+from cpfr.manufacturer import forecast as fc
 from cpfr.manufacturer.store import ManufacturerStore
 from fakes import ScriptedLlm, call
 
@@ -25,6 +26,14 @@ PROMO_KEYS = ["upc", "week_end_date", "feature_share", "display_share", "tpr_sha
 SHIP_KEYS = ["upc", "week_end_date", "cases", "units"]
 FORECAST_KEYS = ["upc", "week_end_date", "forecast_units", "baseline_units", "lift", "promo_planned"]
 AUDIT_FIELDS = {"ts", "requester", "as_of", "request", "params", "decision", "reason", "rows"}
+
+
+@pytest.fixture(autouse=True)
+def current_model(monkeypatch):
+    """The hand-computed forecast numbers below assume the switch constants of decision 0009."""
+    monkeypatch.setattr(fc, "LIFT_BASE", "current")
+    monkeypatch.setattr(fc, "POST_PROMO", False)
+    monkeypatch.setattr(fc, "LEVEL_WEIGHT", 0.0)
 
 
 @pytest.fixture
@@ -216,6 +225,36 @@ def test_forecast_allow_rows_contract_values_and_audit(data_dir):
     assert (line["decision"], line["reason"], line["rows"]) == ("allow", "ok", 13)
 
 
+def test_forecast_rows_of_a_upc_do_not_depend_on_the_other_requested_upcs(tmp_path, monkeypatch):
+    # 1001: plain 8 over the 13-week window, strong 40 at 2010-12-15, then 12 (post-promotion ratio 1.5).
+    # 1002: flat 20, no promotion history, strong in the first forecast week. With POST_PROMO its
+    # second forecast week falls back to the post-promotion ratio pooled over all own UPCs (1.5).
+    monkeypatch.setattr(fc, "POST_PROMO", True)
+    as_of = dt.date(2011, 1, 26)
+    week = dt.timedelta(days=7)
+    sales = {1001: {as_of - k * week: 8 for k in range(13)} | {as_of - 6 * week: 40, as_of - 5 * week: 12},
+             1002: {as_of - k * week: 20 for k in range(13)}}
+    out = tmp_path / "manufacturer"
+    out.mkdir()
+    pd.DataFrame(
+        {"upc": [1001, 1002], "description": ["FLAKES", "LOOPS"], "manufacturer": ["ACME FOODS"] * 2,
+         "category": ["COLD CEREAL"] * 2, "sub_category": ["ADULT", "KIDS"], "product_size": ["12 OZ", "10 OZ"]}
+    ).to_parquet(out / "products.parquet")
+    pd.DataFrame(
+        [(u, pd.Timestamp(s + week), 1, units) for u, weeks in sales.items() for s, units in weeks.items()],
+        columns=SHIP_KEYS,
+    ).to_parquet(out / "shipments.parquet")
+    pd.DataFrame(
+        [(1001, pd.Timestamp(as_of - 6 * week), 1.0, 0.0, 0.0, 0.2), (1002, pd.Timestamp(as_of + week), 1.0, 0.0, 0.0, 0.2)],
+        columns=PROMO_KEYS,
+    ).to_parquet(out / "promo_plan.parquet")
+    tools = _tools(tmp_path, as_of=as_of.isoformat())
+    alone = tools["forecast_weekly"](upcs=[1002])["rows"]
+    together = [r for r in tools["forecast_weekly"]()["rows"] if r["upc"] == 1002]
+    assert alone == together
+    assert (alone[1]["lift"], alone[1]["forecast_units"], alone[1]["promo_planned"]) == (1.5, 30.0, False)
+
+
 def test_forecast_all_own_products_sorted(data_dir):
     rows = _tools(data_dir)["forecast_weekly"]()["rows"]
     assert len(rows) == 26
@@ -254,7 +293,8 @@ def test_forecast_store_reads_ignore_request_period(data_dir, monkeypatch):
     _tools(data_dir)["forecast_weekly"](upcs=["1001"], start="2011-03-02", end="2011-03-16")
     assert {c[0] for c in calls} == {"promo_plan", "shipments"}
     for _, args, kwargs in calls:
-        assert not args and set(kwargs) == {"upcs"} and list(kwargs["upcs"]) == [1001]
+        # Every own UPC, not only the requested one: the forecast pools post-promotion weeks over its input.
+        assert not args and set(kwargs) == {"upcs"} and list(kwargs["upcs"]) == [1001, 1002]
 
 
 def test_forecast_as_of_none_uses_last_shipment_week(data_dir):
