@@ -3,6 +3,7 @@
 import pandas as pd
 import pytest
 
+from cpfr.evaluation.tune import CANDIDATES
 from cpfr.retailer import forecast as fc
 from cpfr.retailer import policy
 from cpfr.retailer.store import RetailerStore
@@ -37,7 +38,7 @@ def test_constants():
     assert fc.PROMO_THRESHOLD == 0.5
     assert fc.WINDOW_WEEKS == 13
     assert fc.HORIZON_WEEKS == 13
-    assert fc.BASELINE_WEEKS in (3, 5, 8, 13)
+    assert fc.BASELINE_WEEKS in CANDIDATES
     assert fc.BASELINE_WEEKS == 13  # chosen on the dev origins (python -m cpfr.evaluation.tune)
 
 

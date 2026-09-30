@@ -25,6 +25,7 @@
 
 ## 불변식
 
+- 예측 상수 `BASELINE_WEEKS`(지금 13)는 `forecast` 본문에서 호출 때 모듈 전역으로 읽는다. 기본 인자로 묶거나 다른 모듈에서 `from ... import` 로 복사해 쓰지 않는다. 평가의 `tune` 이 실행 중에만 이 값을 바꿔 끼워 후보를 비교한다(engineering-notes "예측 상수는 호출 때 모듈 전역에서 읽어야 한다").
 - 출고는 `week_end_date ≤ as_of + 7일` 인 행만 읽는다. 프로모션 계획은 담당자 에이전트에게 기준 주와 무관하게 전 기간이다.
 - 유효 기준 주 = `as_of or store.last_week`. 규칙(계획 범위, 출고 범위, 질문 날짜 제한)에만 쓰고, 응답·감사의 `as_of` 와 불일치 비교는 설정 값을 쓴다.
 - `policy.decide` 는 계획·출고 행 없이 판정한다. `deny` 면 응대 도구는 `promo_plan`·`shipments` 를 조회하지 않는다. `compute` 는 `allow` 가 아닌 요청에 `ValueError` 를 내지만 소유 UPC 는 다시 보지 않으므로 호출 쪽이 `decide` 를 먼저 부른다.

@@ -35,10 +35,9 @@
 
 ## 테스트
 
-- `tests/test_evaluation_tune.py`: 고르기 순수 함수(최소 WAPE, 동률 큰 N, null 제외, 합의 무시), 가짜 `run_origin` 으로 앞 구간 시점만 실행·실행 중 두 상수 = N·끝난 뒤(예외 포함) 되돌림, 키 집합, 종료 코드 0/1/2, 두 번 실행 동일, 조직 폴더에 새 파일 없음, 2009 합성 원본 전체 흐름.
-- `tests/test_evaluation_tune_realdata.py`(`realdata`): 실데이터로 고르는 명령, 앞 구간 7개 시점 모두 완료, 고른 값이 후보 안.
-
 - `tests/test_evaluation_metrics.py`: 순수 함수 손 계산(시점 경계, 없는 조합 0, 문턱 0.5 정확히, WAPE·편향, Σ실제 = 0, 빈 집단 키, pooled ≠ 시점 평균, 출고 치우침).
 - `tests/test_evaluation_runner.py`: 대역 모델(문장 틀 → 호출 인자, `all`/`any`, 도구 결과 뒤 텍스트, 틀 밖 문장), 시점 하나(완료·중단·예외, 원래 폴더에 새 파일 없음, 임시 디렉터리 정리). conftest 의 6주 유통사 픽스처를 쓴다.
 - `tests/test_evaluation_backtest.py`: 명령 전체 흐름. conftest 원본 픽스처(매장 4곳)는 ① 이 전부 가려 쓸 수 없어, 테스트 안에서 매장 6곳·40주 원본을 만들고 `cpfr.data.owners` 로 두 저장소를 만든다. 파일 키·컬럼 집합, 중단 시점, 같은 칸 집합, 두 번 실행 동일, 종료 코드 0/1/2.
 - `tests/test_evaluation_realdata.py`(`realdata`): 임시 `data_dir` 링크로 명령을 돌려 시점 11개, 칸 = 채점 시점 × 39, 실제 `data/` 조직 폴더에 새 파일 없음. 실제 값은 출력하지 않고, 합의가 이기는지는 검사하지 않는다.
+- `tests/test_evaluation_tune.py`: 고르기 순수 함수(최소 WAPE, 동률 큰 N, null 제외, 합의 무시), 가짜 `run_origin` 으로 앞 구간 시점만 실행·실행 중 두 상수 = N·끝난 뒤(예외 포함) 되돌림, 키 집합, 종료 코드 0/1/2, 두 번 실행 동일, 조직 폴더에 새 파일 없음, 2009 합성 원본 전체 흐름.
+- `tests/test_evaluation_tune_realdata.py`(`realdata`): 실데이터로 고르는 명령, 앞 구간 7개 시점 모두 완료, 고른 값이 후보 안.

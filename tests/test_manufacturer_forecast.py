@@ -5,6 +5,7 @@ import datetime as dt
 import pandas as pd
 import pytest
 
+from cpfr.evaluation.tune import CANDIDATES
 from cpfr.manufacturer import forecast as fc
 from cpfr.manufacturer.forecast import (
     BASELINE_WEEKS,
@@ -51,7 +52,7 @@ def one(frame, week):
 def test_constants():
     assert PROMO_THRESHOLD == 0.5
     assert WINDOW_WEEKS == 13 and HORIZON_WEEKS == 13
-    assert BASELINE_WEEKS in (3, 5, 8, 13)
+    assert BASELINE_WEEKS in CANDIDATES
     assert BASELINE_WEEKS == 13  # chosen on the dev origins (python -m cpfr.evaluation.tune)
 
 

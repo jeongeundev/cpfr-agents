@@ -26,6 +26,7 @@
 
 ## 불변식
 
+- 예측 상수 `BASELINE_WEEKS`(지금 13)는 `forecast` 본문에서 호출 때 모듈 전역으로 읽는다. 기본 인자로 묶거나 다른 모듈에서 `from ... import` 로 복사해 쓰지 않는다. 평가의 `tune` 이 실행 중에만 이 값을 바꿔 끼워 후보를 비교한다(engineering-notes "예측 상수는 호출 때 모듈 전역에서 읽어야 한다").
 - `policy.decide` 는 POS 없이 판정한다. `deny`·`needs_approval` 이면 `tools` 는 `RetailerStore.pos` 를 부르지 않는다.
 - `policy.compute` 는 `allow` 가 아닌 요청에 대해 `ValueError` 를 낸다(이중 안전장치).
 - 요청 도구 반환은 항상 `decision, reason, rows, suppressed_cells, suppressed_weeks, approval_id` 여섯 키다. `allow` 가 아니면 `rows == []`.
