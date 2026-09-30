@@ -52,9 +52,9 @@ PROMO_THRESHOLD = 0.5
 WINDOW_WEEKS = 13
 HORIZON_WEEKS = 13
 BASELINE_WEEKS = 13
-LIFT_BASE = "current"  # "current" or "per_week"
+LIFT_BASE = "per_week"  # "current" or "per_week"
 POST_PROMO = False
-LEVEL_WEIGHT = 0.0
+LEVEL_WEIGHT = 0.25
 
 COLUMNS = ["upc", "week_end_date", "forecast_units", "baseline_units", "lift", "promo_planned"]
 SHARES = ["feature_share", "display_share", "tpr_share"]

@@ -25,13 +25,13 @@
 
 ## 불변식
 
-- 예측 상수 `BASELINE_WEEKS`(지금 13)는 `forecast` 본문에서 호출 때 모듈 전역으로 읽는다. 기본 인자로 묶거나 다른 모듈에서 `from ... import` 로 복사해 쓰지 않는다. 평가의 `tune` 이 실행 중에만 이 값을 바꿔 끼워 후보를 비교한다(engineering-notes "예측 상수는 호출 때 모듈 전역에서 읽어야 한다").
+- 예측 상수 `BASELINE_WEEKS`(13), `LIFT_BASE`(지금 `"per_week"`), `POST_PROMO`(지금 `False`), `LEVEL_WEIGHT`(지금 0.25)는 `forecast` 와 내부 함수 본문에서 호출 때 모듈 전역으로 읽는다. 기본 인자로 묶거나 다른 모듈에서 `from ... import` 로 복사해 쓰지 않는다. 평가의 `tune` 이 실행 중에만 뒤 셋을 바꿔 끼워 후보를 비교한다(engineering-notes "예측 상수는 호출 때 모듈 전역에서 읽어야 한다"). 값은 앞 구간에서 골랐다(결정 0013). 고르지 않은 방식(판촉 직후 보정)의 코드는 지우지 않고 꺼 둔다. 예측 숫자를 박아 둔 테스트는 가정한 상수를 monkeypatch 로 명시한다.
 - 출고는 `week_end_date ≤ as_of + 7일` 인 행만 읽는다. 프로모션 계획은 담당자 에이전트에게 기준 주와 무관하게 전 기간이다.
 - 유효 기준 주 = `as_of or store.last_week`. 규칙(계획 범위, 출고 범위, 질문 날짜 제한)에만 쓰고, 응답·감사의 `as_of` 와 불일치 비교는 설정 값을 쓴다.
 - `policy.decide` 는 계획·출고 행 없이 판정한다. `deny` 면 응대 도구는 `promo_plan`·`shipments` 를 조회하지 않는다. `compute` 는 `allow` 가 아닌 요청에 `ValueError` 를 내지만 소유 UPC 는 다시 보지 않으므로 호출 쪽이 `decide` 를 먼저 부른다.
 - 계획·예측 요청의 `start`·`end` 가 유효 기준 주 + 91일(`policy.HORIZON_DAYS`)보다 늦으면 요청 전체가 `beyond_horizon`. `end` 생략은 범위 끝까지.
-- `forecast_weekly` 응대 도구는 입력을 요청 기간과 무관하게 읽는다(`store.shipments(upcs)` 기본 범위, `store.promo_plan(upcs)` 전 기간). 기간 자르기는 `policy.compute` 에서만 한다. 서버 수신 검사의 재계산(자사 전체 UPC, 같은 입력)과 칸마다 같은 값이어야 하기 때문이다.
-- `forecast.forecast` 는 순수 함수이고, 판매 주(출고 주 − 7일)가 유효 기준 주 이하인 출고만 쓴다.
+- `forecast_weekly` 응대 도구는 예측 입력을 요청 기간·상품과 무관하게 자사 상품 전체로 읽는다(`store.shipments(자사 전체)` 기본 범위, `store.promo_plan(자사 전체)` 전 기간). 예측은 요청 상품(`upcs`)만 내고, 기간 자르기는 `policy.compute` 에서만 한다. 판촉 직후 비율의 전체 대체가 입력 `shipments` 의 모든 상품을 모으므로, 입력을 요청 상품으로 좁히면 같은 상품이 요청 조합에 따라 다른 값이 된다. 서버 수신 검사의 재계산(자사 전체 UPC, 같은 입력)과 칸마다 같은 값이어야 한다.
+- `forecast.forecast` 는 순수 함수이고, 판매 주(출고 주 − 7일)가 유효 기준 주 이하인 출고만 쓴다. 그 주 기준선(`per_week`)·판촉 직후 비율·전체 대체도 같다. 모든 행에서 `forecast_units = baseline_units × lift`, `promo_planned` 는 그 주 계획 종류가 판촉일 때만 참이다(판촉 직후 주는 거짓).
 - 합의 조각(`kind == "cpfr.consensus.v1"` 인 데이터 조각)이 있는 메시지는 모델에 닿지 않는다. 조각이 그것 하나뿐인 새 작업만 수신 검사로 가고, 섞였거나 후속 메시지면 `invalid_request` 거부다. 합의 조각이 없는 메시지는 기존대로 텍스트만 모델로 간다(`test_only_text_parts_reach_the_model` 이 고정).
 - 수신 경로는 처리마다 `consensus_receive` 감사 줄을 정확히 하나 쓰고, 응답 artifact 는 `consensus_receipt` 하나(`policy_results` 없음)다. 저장은 배타적 생성이라 같은 실행 번호는 `duplicate_run`. 예상 밖 오류(저장소를 못 읽음, 감사 실패)는 영수증 없이 실패로 끝나고, 허용 줄을 못 쓰면 저장한 파일을 지운다.
 - 응대 요청 도구 반환은 항상 `decision, reason, rows` 세 키다. 감사 기록 실패는 예외다.
@@ -55,5 +55,5 @@
 - 저장소(`test_manufacturer_store.py`): 테스트 안에서 합성 parquet 를 만든다(제조사 이름 `ACME FOODS`). 기준 주 경계와 주 간격을 본다.
 - 도구(`test_manufacturer_tools.py`): 테스트 안의 가짜 a2a-sdk 서버(토큰 미들웨어 포함)에 `httpx.ASGITransport` 로 붙는다. 검사 실패 시 아무것도 보내지 않는지, 보낸 문장이 틀과 정확히 같은지, 상태 대응, 기준 주 걸러냄을 본다.
 - 정책(`test_manufacturer_policy.py`)은 입력 DataFrame 을 테스트 안에서 만든다. 경계값(범위 끝 정확히, +7일, 출고 +7·+14일)을 본다. 감사(`test_manufacturer_audit.py`), 응대 도구·에이전트(`test_manufacturer_responder.py`: 거절 시 조회 없음, 감사 실패, 도구 이름 집합, 지시문), 서버(`test_manufacturer_server.py`: `httpx.ASGITransport`, `ScriptedLlm`, 401, 토큰 파일 항목 수, 텍스트 거름, 인자 정규화).
-- 예측(`test_manufacturer_forecast.py`)은 입력 프레임을 테스트 안에서 만들어 손 계산과 비교한다. 합의 수신(`test_manufacturer_consensus_receive.py`)은 서버 테스트의 저장소 픽스처를 쓰고, 올바른 메시지를 같은 `forecast.forecast` 로 만든 뒤 한 곳씩 깨서 각 거부와 감사 줄을 본다. 모든 수신 테스트는 `ScriptedLlm.requests` 가 비어 있는지 확인한다. 후속 메시지 경우는 HTTP 로 재현할 수 없어(모든 작업이 바로 끝남) 실행기를 직접 부른다.
+- 예측(`test_manufacturer_forecast.py`)은 입력 프레임을 테스트 안에서 만들어 손 계산과 비교한다(수준 섞기 0·중간·1, 수준 주 없음, `per_week` 배수와 초반 건너뜀, 판촉 직후 비율의 상품별·전체 대체·1, `upcs` 와 무관한 값). 응대 도구 테스트는 같은 상품을 단독·함께 요청해도 `forecast_weekly` 행이 같은지 본다. 합의 수신(`test_manufacturer_consensus_receive.py`)은 서버 테스트의 저장소 픽스처를 쓰고, 올바른 메시지를 같은 `forecast.forecast` 로 만든 뒤 한 곳씩 깨서 각 거부와 감사 줄을 본다. 모든 수신 테스트는 `ScriptedLlm.requests` 가 비어 있는지 확인한다. 후속 메시지 경우는 HTTP 로 재현할 수 없어(모든 작업이 바로 끝남) 실행기를 직접 부른다.
 - 두 조직 전체 흐름은 `tests/test_a2a_flow.py`(제조사 → 유통사)와 `tests/test_a2a_reverse_flow.py`(유통사 → 제조사), 합의 한 바퀴는 `tests/test_a2a_consensus_flow.py`, 실제 모델은 `tests/test_a2a_llm.py`·`test_a2a_reverse_llm.py`(`llm` 마커, 감사 기록으로 판정)에 있다.

@@ -18,7 +18,7 @@ PROMO_THRESHOLD = 0.5
 WINDOW_WEEKS = 13
 HORIZON_WEEKS = 13
 BASELINE_WEEKS = 13
-LEVEL_WEIGHT = 0.0
+LEVEL_WEIGHT = 0.5
 
 COLUMNS = ["upc", "week_end_date", "retailer_forecast"]
 SHARES = ["feature_share", "display_share", "tpr_share"]
