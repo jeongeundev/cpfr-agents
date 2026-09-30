@@ -17,16 +17,18 @@ from cpfr.data import inject, owners
 from cpfr.evaluation import lift
 from cpfr.evaluation.metrics import DEV_END
 from cpfr.manufacturer import forecast as m_forecast
+from cpfr.retailer import forecast as retailer_forecast
 from cpfr.retailer.store import POS_COLUMNS, RetailerStore
 
 
 @pytest.fixture(scope="module", autouse=True)
-def manufacturer_current_model():
-    """Manufacturer baselines by hand assume the switch constants of decision 0009 (module scope for `run`)."""
+def current_model():
+    """Hand-computed baselines assume the decision 0009 model in both organizations (module scope for `run`)."""
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(m_forecast, "LIFT_BASE", "current")
         mp.setattr(m_forecast, "POST_PROMO", False)
         mp.setattr(m_forecast, "LEVEL_WEIGHT", 0.0)
+        mp.setattr(retailer_forecast, "LEVEL_WEIGHT", 0.0)
         yield
 
 
