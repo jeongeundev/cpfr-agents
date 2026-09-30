@@ -23,7 +23,8 @@ ORIGINS = ["2009-04-08", "2009-07-08"]
 COLUMNS = ["as_of", "upc", "week_end_date", "actual", "retailer", "manufacturer", "consensus", "naive",
            "source", "flagged", "promo"]
 TOP_KEYS = {"created_at", "manufacturer", "horizon_weeks", "step_weeks", "origins", "scored_origins",
-            "aborted_origins", "cells", "overall", "by_promo", "by_source", "by_origin", "shipment_rounding"}
+            "aborted_origins", "cells", "overall", "by_promo", "by_source", "by_origin", "by_period",
+            "shipment_rounding"}
 ORIGIN_KEYS = {"as_of", "status", "reason", "delivered", "cells"}
 FORECASTS = {"retailer", "manufacturer", "consensus", "naive"}
 GROUP_KEYS = {"cells"} | FORECASTS
@@ -134,6 +135,10 @@ def test_summary_group_shapes(run):
         assert all(set(g[f]) == {"wape", "bias"} for f in FORECASTS)
     assert summary["overall"]["cells"] == summary["cells"]
     assert all(summary["overall"][f]["wape"] is not None for f in FORECASTS)
+    # every origin here is in 2009, so all cells are dev and test is an empty group.
+    assert set(summary["by_period"]) == {"dev", "test"}
+    assert summary["by_period"]["dev"] == summary["overall"]
+    assert summary["by_period"]["test"] == {"cells": 0, **{f: {"wape": None, "bias": None} for f in FORECASTS}}
     assert set(summary["shipment_rounding"]) == {"mean_units_per_week", "relative", "pairs"}
     assert summary["shipment_rounding"]["pairs"] > 0
 
