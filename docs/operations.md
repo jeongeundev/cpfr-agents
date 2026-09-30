@@ -155,6 +155,19 @@ uv run python -m cpfr.retailer.consensus      # 표준 출력에 결과 JSON. �
 - 출력의 `delivered` 가 false 면 유통사 기록은 남았지만 제조사가 받았다고 확인하지 않은 것이다(서버가 꺼졌거나, 토큰이 틀렸거나, 거부). 다시 보내는 수단은 없고 새로 실행해야 한다.
 - 중단(`aborted`)이면 어느 쪽에도 기록이 없다. `reason` 으로 원인을 본다: `manufacturer_failed`(제조사 모델이 도구를 안 불렀거나 통신 실패), `as_of_mismatch`, `manufacturer_denied`, `recipient_mismatch`(주소·토큰·제조사 이름이 서로 다른 상대를 가리킴), `incomplete_forecast`(어느 쪽이든 최근 13주에 데이터가 없는 상품).
 
+## 평가 실행(백테스트)
+
+실데이터(`data/raw/`, 두 조직 저장소)가 있어야 한다. 서버를 띄우지 않고, 환경 변수와 Gemini 키도 필요 없다(두 조직을 프로세스 안에서 잇고, 제조사 응대 모델은 결정론적 대역이다).
+
+```bash
+uv run python -m cpfr.evaluation.backtest   # 종료 코드 0 채점 완료, 1 채점된 시점 없음, 2 입력 파일 없음
+```
+
+- 11개 시점을 차례로 돌아 1분 안쪽으로 끝난다. 표준 오류에 ADK 로그("Skipping missing token usage metadata…", "Dispatcher task…")가 시점마다 나오지만 정상이다.
+- 결과: `data/evaluation/backtest/cells.csv`(칸별 값), `summary.json`(지표, 표준 출력에도 같은 내용). 실행마다 덮어쓴다. 커밋하지 않는다.
+- 시점별 합의 실행의 감사 줄과 `consensus/` 기록은 임시 디렉터리에만 쌓이고 지워진다. `data/retailer/`·`data/manufacturer/` 에는 아무것도 생기지 않는다.
+- 결과를 문서에 옮길 때는 집계 지표만 옮긴다(`docs/evaluation.md`).
+
 ## 환경 변수
 
 | 이름 | 필수 | 뜻 |

@@ -12,11 +12,11 @@ from pathlib import Path
 
 import pandas as pd
 
-from cpfr.evaluation.metrics import actual_at, actuals, is_promo, origins, score, shipment_rounding
+from cpfr.evaluation.metrics import STEP_DAYS, actual_at, actuals, is_promo, origins, score, shipment_rounding
 from cpfr.evaluation.runner import MANUFACTURER, MANUFACTURER_FILES, run_origin
 from cpfr.retailer.forecast import HORIZON_WEEKS
 
-STEP_WEEKS = 13
+STEP_WEEKS = STEP_DAYS // 7
 RAW = "raw/transactions.parquet"
 INPUTS = [RAW, "retailer/retailer.duckdb", *(f"manufacturer/{name}" for name in MANUFACTURER_FILES)]
 COLUMNS = ["as_of", "upc", "week_end_date", "actual", "retailer", "manufacturer", "consensus", "naive",

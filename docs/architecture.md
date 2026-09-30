@@ -47,6 +47,7 @@ data/raw/transactions  ──cpfr.data.backtest.split──▶ (학습 구간, �
 | `cpfr.retailer.consensus` | 합의 절차(유통사 예측 → 제조사 예측·계획 질문 → 규칙 → 감사 → 전송 → 저장)와 명령어 `python -m cpfr.retailer.consensus` | store, policy, forecast, audit 에 의존. 질문·전송 함수는 planner 가 인자로 넘김 → `data/retailer/consensus/` |
 | `cpfr.retailer.planner` | 유통사 담당자 에이전트. 자기 판매 조회, 제조사 질문 도구(문장 틀, 경쟁사 UPC 차단, 결과 표만 받음), 합의 실행 도구 `run_consensus` | store, consensus 에 의존. 제조사 서버와는 A2A 로만 |
 | `agents/retailer_planner/agent.py` | 유통사 담당자 에이전트의 ADK 실행 진입점 | `cpfr.retailer.planner` 에 의존 |
+| `cpfr.evaluation` | 평가자 전용. 여러 시점 백테스트: 시점마다 임시 디렉터리에서 합의 절차 전체를 돌리고(`runner`, 제조사 응대 모델은 결정론적 대역 `standin`), 저장된 유통사 기록을 원본 실제 판매로 채점(`metrics`)해 결과 파일을 씀(`backtest`) | 두 조직 모듈, `cpfr.data.backtest`, `data/raw/` 를 읽음 → `data/evaluation/backtest/`. 조직 코드는 이 패키지를 import 하지 않음 |
 
 `cpfr.retailer` 는 `cpfr.data` 의 어떤 모듈도, `cpfr.manufacturer` 도 import 하지 않는다. 유통사 DB 파일을 읽을 뿐이다. `cpfr.manufacturer` 는 `cpfr.retailer` 와 `cpfr.data` 의 금지 모듈을 import 하지 않는다. 두 조직 코드를 잇는 것은 HTTP 위의 A2A 호출뿐이다. 두 조직의 예측 모듈도 서로 import 하지 않는다. 유통사 응대 쪽(`server`, `tools`, `agent`, `policy`, `store`, `audit`, `approvals`, `agents/retailer/`)은 `cpfr.retailer.consensus` 를 import 하지 않고 합의 기록 폴더를 모른다.
 
@@ -151,7 +152,7 @@ run_consensus(담당자 에이전트 도구) 또는 python -m cpfr.retailer.cons
 
 ## 계획된 구성
 
-전체 범위는 다음 흐름을 목표로 한다. 1·2 는 두 방향 모두 구현됐다(두 조직의 반출 정책, 유통사 쪽 ③ 승인 대기·재개, 방향마다 토큰 인증). 3 은 단순한 결정론적 예측 모델(기준선 + 판촉 배수)과 고정 규칙으로 구현됐다. 4 는 아직 없다. 에이전트는 ADK + Gemini, 조직 간 통신은 a2a-sdk 위의 A2A 다(결정 0004, 0005, 0006). 제조사 저장소를 BigQuery 로 옮길지는 정하지 않았다.
+전체 범위는 다음 흐름을 목표로 한다. 1·2 는 두 방향 모두 구현됐다(두 조직의 반출 정책, 유통사 쪽 ③ 승인 대기·재개, 방향마다 토큰 인증). 3 은 단순한 결정론적 예측 모델(기준선 + 판촉 배수)과 고정 규칙으로 구현됐다. 4 는 백테스트(여러 시점, `cpfr.evaluation`, 결과는 `docs/evaluation.md`)만 구현됐고 주입 truth 채점은 아직 없다. 에이전트는 ADK + Gemini, 조직 간 통신은 a2a-sdk 위의 A2A 다(결정 0004, 0005, 0006). 제조사 저장소를 BigQuery 로 옮길지는 정하지 않았다.
 
 1. 조직마다 에이전트가 하나씩 뜨고, 자기 저장소만 읽는다.
 2. 상대 조직의 요청은 결정론적 반출 정책 코드를 먼저 통과한다. 통과한 결과만 요청을 처리하는 LLM 의 컨텍스트에 들어간다. 승인이 필요한 요청은 소유자의 승인을 기다리는 상태로 멈춘다.

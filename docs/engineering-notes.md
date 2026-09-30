@@ -128,6 +128,16 @@
 - 원인: `.gitignore` 의 `/data/` 는 끝 슬래시 때문에 디렉터리만 막고 심볼릭 링크는 막지 않는다.
 - 대응: 링크는 테스트 뒤 바로 지운다. 커밋 전에 `git status` 로 `data` 가 없는지 확인한다.
 
+**합성 픽스처로는 합의 절차가 끝까지 돌지 않는다(평가 전체 흐름 테스트).**
+- 증상: `tests/conftest.py` 의 원본 픽스처(매장 4곳, 30주)로 저장소를 만들어 합의를 돌리면 모든 시점이 `incomplete_forecast` 로 중단된다. 시점도 하나밖에 안 나온다.
+- 원인: 유통사 예측은 ①(판매 매장 5곳 이상 칸만)을 통과한 행만 쓴다. 매장이 4곳이면 전부 가려진다. 91일 간격·84일 최소 과거 조건이라 시점 둘 이상에는 39주 이상이 필요하다.
+- 대응: `tests/test_evaluation_backtest.py` 처럼 테스트 안에서 매장 5곳 이상·39주 이상 원본을 만들고 `cpfr.data.owners` 로 두 저장소를 만든다. 한 상품을 앞 시점 창에서 4곳에만 팔게 하면 중단 시점도 만들 수 있다.
+
+**평가 명령의 표준 오류에 ADK 로그가 시점마다 나온다.**
+- 증상: "Skipping missing token usage metadata … model standin", "Dispatcher task was cancelled or finished" 가 시점마다 몇 줄씩 나온다.
+- 원인: 대역 모델(`cpfr.evaluation.standin`)이 사용량 메타데이터를 채우지 않고, 시점마다 ADK Runner 를 새로 띄우고 닫는다.
+- 대응: 무시한다. 결과 판정은 종료 코드와 `summary.json` 의 `origins[].status` 로 한다.
+
 ## 반복 작업 체크리스트(유통사 에이전트)
 
 **요청 도구를 추가하거나 정책 규칙을 바꿀 때**
@@ -156,3 +166,9 @@
 2. 미래 판매를 쓰는 파생이면 백테스트 누수 경로를 적고, 백테스트 때 자를 기준을 정한다.
 3. `tests/test_owners.py` 의 파일·테이블 기대 집합과 `store_num`·UPC 검사를 갱신한다.
 4. 확인: `uv run pytest` 전체 통과, 실데이터가 있으면 `tests/test_build.py` 도 통과.
+
+**예측 모델·합의 규칙을 바꾼 뒤 평가를 다시 돌릴 때**
+1. `uv run python -m cpfr.evaluation.backtest` 를 돌리고 종료 코드와 `origins[].status` 를 본다(중단 시점이 생기면 `reason` 을 문서에 적는다).
+2. `docs/evaluation.md` 의 표를 `summary.json` 에서 다시 옮기고(표시 반올림만), README 의 전체 WAPE 네 개를 맞춘다. 칸별 값은 옮기지 않는다.
+3. 판촉 문턱을 바꾸면 `cpfr.evaluation.metrics.is_promo` 도 따라 바뀐다(유통사 상수를 import). 제조사 상수는 따로 바꿔야 한다.
+4. 확인: `uv run pytest` 전체 통과, 실데이터가 있으면 `tests/test_evaluation_realdata.py` 도 통과.
