@@ -4,12 +4,12 @@
 
 유통사 데이터 에이전트. 제조사(요청자)의 자연어 질문에 Gemini 가 답하되, 데이터는 반출 정책을 통과한 도구 결과로만 받는다. 조회(`store`) → 판정·가림(`policy`) → 기록(`audit`) → 도구(`tools`) → ADK 에이전트(`agent`) 순으로 쌓여 있다. 그 위에 ③ 승인 대기 기록(`approvals`)과 A2A 서버(`server`)가 있다. 실행 방식은 둘이다. 요청자를 띄울 때 고정하는 직접 실행(`agents/retailer/agent.py`, `adk run`)과, 토큰으로 여러 제조사를 받는 A2A 서버(`python -m cpfr.retailer.server`)다.
 
-따로 **유통사 담당자 에이전트**(`planner`, 진입점 `agents/retailer_planner/agent.py`)가 있다. 유통사 직원이 쓰며, 자기 판매를 조회하고 A2A 로 제조사 서버에 묻는다. 어떤 서버에도 게시하지 않는다. 담당자 쪽에는 **합의 예측**도 있다: 유통사 예측(`forecast`, 순수 함수)과 합의 절차·명령어(`consensus`)이고, 담당자 도구 `run_consensus` 와 `python -m cpfr.retailer.consensus` 가 같은 절차를 부른다.
+따로 **유통사 담당자 에이전트**(`planner`, 진입점 `agents/retailer_planner/agent.py`)가 있다. 유통사 직원이 쓰며, 자기 판매를 조회하고 A2A 로 제조사 서버에 묻는다. 어떤 서버에도 게시하지 않는다. 담당자 쪽에는 **합의 예측**도 있다: 유통사 예측(`forecast`, 순수 함수)과 합의 절차·명령어(`consensus`)이고, 담당자 도구 `run_consensus` 와 `python -m cpfr.retailer.consensus` 가 같은 절차를 부른다. 같은 직원 쪽에 **결품 추정**(`stockout`, 순수 함수)이 있다. 판매가 끊긴 뒤 1~4번째 빈 주를 결품 후보로 보고 매장 기준선 × 같은 주 변화율로 추정한다. 지금은 평가(`cpfr.evaluation.stockout`)만 부르고, 예측·합의·반출에는 연결하지 않았다.
 
 이 모듈이 하지 않는 일:
 - 직접 실행에서의 승인 대기. 직접 실행의 `own_store_weekly` 는 `needs_approval` 만 돌려주고 기록을 만들지 않는다. 대기·재개는 A2A 서버에서만 된다.
 - 응대 에이전트가 제조사에 묻기. 제조사에 묻는 것은 담당자 에이전트(`planner`)뿐이다.
-- 응대 쪽(`server`, `tools`, `agent`, `policy`, `store`, `audit`, `approvals`)이 합의를 다루기. 합의는 담당자 쪽(`planner`, `forecast`, `consensus`)만 안다.
+- 응대 쪽(`server`, `tools`, `agent`, `policy`, `store`, `audit`, `approvals`)이 합의나 결품 추정을 다루기. 둘 다 직원 쪽(`planner`, `forecast`, `consensus`, `stockout`)만 안다.
 - 제조사 데이터 직접 조회, 평가 채점. 전달 실패한 합의를 다시 보내는 수단은 아직 없다.
 
 ## 경계
@@ -18,6 +18,7 @@
 - `cpfr.data` 의 어떤 모듈도, `cpfr.manufacturer`·`cpfr.evaluation` 도 import 하지 않는다(특히 `inject`·`backtest`·`owners`·`build`·`fetch`). `data/raw`·`data/manufacturer` 경로를 만들지 않는다. `tests/test_retailer_boundary.py` 가 이 디렉터리와 `agents/retailer/` 를 정적으로 검사한다.
 - 응대 쪽 모듈(`server`, `tools`, `agent`, `policy`, `store`, `audit`, `approvals`)과 `agents/retailer/` 의 소스에는 `consensus` 라는 글자가 한 번도 나오지 않아야 한다(대소문자 무시, 주석·docstring 포함). 경계 검사가 줄 단위로 막는다. 이 모듈들이 합의 기록을 읽을 수 있으면 여러 제조사를 응대하는 서버를 통해 한 제조사의 합의 숫자가 경쟁 제조사에게 갈 수 있다.
 - `forecast` 는 `cpfr.manufacturer.forecast` 를 import 하지 않는다. 판촉 문턱은 여기 상수로 따로 둔다.
+- 응대 쪽 모듈과 `agents/retailer/` 는 `stockout` 을 import 하지 않는다(절대·상대·`importlib` 모두). 경계 검사가 막는다. 결품 추정은 매장 단위 값이라 제조사에게 내보내려면 반출 정책부터 정해야 한다.
 - 기준 주(`as_of`) 필터는 `store` 의 SQL 에서 걸린다. `policy` 는 받은 프레임을 믿는다. 기준 주를 우회해 DB 를 읽는 새 조회 경로를 만들지 않는다.
 - 도구 함수에는 요청자·기준 주·데이터 경로 인자가 없다. 이 셋은 `build_tools` 의 클로저에 묶인다. 작업 번호는 서버가 `tools.task_context(task_id)` 로 호출 시점에 넘긴다.
 - 서버에서 요청자는 Bearer 토큰으로만 정한다. 요청 메시지의 텍스트 조각만 모델에 가고, 재개(입력 대기 작업에 보낸 메시지)는 모델을 돌리지 않는다. 승인은 `approvals` 명령어로만 하고, 서버에는 승인용 호출 경로가 없다.
@@ -53,6 +54,7 @@
 - 같은 요청자가 같은 대화 번호로 작업 둘을 동시에 보내면 두 작업이 ADK 세션 하나를 나눠 써 모델 대화 기록이 섞일 수 있다. 결과 표와 승인 기록은 작업마다 따로라 섞이지 않고, 다른 요청자와는 섞이지 않는다.
 - 재개 중 한 기록의 내보내기가 실패하면 그 작업의 나머지 approved 기록은 내보내지 않는다(작업은 실패로 끝나고 기록은 approved 로 남는다).
 - `planner.build_tools` 의 `_exchange(part)` 가 A2A 클라이언트 한 벌이다. `ask_manufacturer` 는 텍스트 조각, 합의 전송(`_push`)은 데이터 조각 하나를 이것으로 보낸다. `planner` 는 `consensus` 를 모듈 수준에서 import 하고 `consensus.run` 에 `ask`·`push` 를 넘긴다. `consensus` 는 `main()` 안에서만 `planner` 를 import 한다(순환 방지).
+- `stockout.estimate(pos, upcs, as_of)` 는 먼저 (매장, 상품, 주)당 첫 행만 남긴다(매장 번호 중복 두 곳). 칸 (s, u, w) 의 값은 w 이하의 행만으로 정해지고, 공백이 나중에 끝나는지는 보지 않는다. 한도 `MAX_GAP_WEEKS = 4` 는 평가가 import 해 결과에 적는다. 후보 칸은 직전 행이 항상 기준선 창 안에 있어 기준선이 사실상 null 이 되지 않는다.
 - `forecast.forecast` 는 `upcs` 에 있고 최근 창에 행이 있는 UPC 만 예측한다. 예측 주 칸 집합 검사는 `consensus` 가 한다.
 - `agent.build_agent` 는 모델을 부르지 않고 에이전트 객체만 만든다. `model` 에 문자열 대신 ADK `BaseLlm` 을 줄 수 있다(테스트의 가짜 모델). 지시문에는 제조사 문장 틀의 `all`/`any` 를 인자 생략으로 읽으라는 문장이 있다. `cpfr.manufacturer.tools.REQUEST_TEMPLATE` 과 짝이므로 한쪽을 바꾸면 다른 쪽도 바꾼다. 지시문은 요청자 이름만 `str.format` 으로 넣고 중괄호를 남기지 않는다(ADK 가 `{이름}` 을 상태 치환으로 읽는다).
 
@@ -65,4 +67,5 @@
 - 승인 기록(`test_retailer_approvals.py`)은 전이 표 전체와 두 프로세스 경쟁을 본다. 승인 결과 내보내기(`test_retailer_release.py`)는 손 계산 값과 경쟁·재확인 실패·계산 오류를 본다.
 - 담당자 에이전트(`test_retailer_planner.py`)는 테스트 안의 가짜 a2a-sdk 서버(토큰 미들웨어 포함)에 `httpx.ASGITransport` 로 붙는다. 실제 제조사 서버와의 흐름은 `tests/test_a2a_reverse_flow.py` 다.
 - 유통사 예측(`test_retailer_forecast.py`)은 입력 프레임을 테스트 안에서 만들고, 한 테스트는 conftest 합성 저장소에서 실제 ① 결과로 컬럼 계약을 확인한다. 합의 절차(`test_retailer_consensus.py`)는 합의 영수증까지 흉내 내는 가짜 제조사 서버를 `httpx.ASGITransport` 로 붙인다. 중단 이유마다 기록·`consensus_push` 줄이 없음을, 전달 실패마다 `delivered = false` 저장을 본다. 실제 제조사 서버와의 흐름은 `tests/test_a2a_consensus_flow.py`, 실데이터는 `test_consensus_realdata.py`(임시 디렉터리 링크), 실제 모델은 `test_a2a_consensus_llm.py`(감사 줄과 기록으로 판정)다.
+- 결품 추정(`test_retailer_stockout.py`)은 공백이 있는 작은 POS 를 테스트 안에서 만들어 손 계산과 비교한다. 응대 쪽 import 금지는 `test_retailer_boundary.py` 가 본다.
 - 서버(`test_retailer_server.py`)는 포트를 열지 않고 `httpx.ASGITransport` 로 붙는다. 모델은 `tests/fakes.py` 의 `ScriptedLlm` 이다(정해진 도구 호출·문장을 내고, 받은 요청을 기록한다). 모델 입력 검사는 `ScriptedLlm.requests` 로 한다.
