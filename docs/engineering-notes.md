@@ -178,4 +178,5 @@
 1. `uv run python -m cpfr.evaluation.backtest` 를 돌리고 종료 코드와 `origins[].status` 를 본다(중단 시점이 생기면 `reason` 을 문서에 적는다).
 2. `docs/evaluation.md` 의 표를 `summary.json` 에서 다시 옮기고(표시 반올림만), README 의 전체 WAPE 표를 맞춘다. 칸별 값은 옮기지 않는다.
 3. 판촉 문턱을 바꾸면 `cpfr.evaluation.metrics.is_promo` 도 따라 바뀐다(유통사 상수를 import). 제조사 상수는 따로 바꿔야 한다.
-4. 확인: `uv run pytest` 전체 통과, 실데이터가 있으면 `tests/test_evaluation_realdata.py` 도 통과.
+4. 두 조직 기준선(`BASELINE_WEEKS`, 창, 대체 규칙)을 바꿨으면 `uv run python -m cpfr.evaluation.lift` 도 다시 돌려 `docs/evaluation.md` 의 "주입 정답 되찾기: 판촉 효과" 표와 README 문장을 갱신한다(두 조직 예측 함수를 직접 부르므로 결과가 바뀐다).
+5. 확인: `uv run pytest` 전체 통과, 실데이터가 있으면 `tests/test_evaluation_realdata.py` 도 통과.
