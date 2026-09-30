@@ -40,7 +40,7 @@ data/raw/transactions  ──cpfr.data.backtest.split──▶ (학습 구간, �
 | `agents/manufacturer/agent.py` | 제조사 담당자 에이전트의 ADK 실행 진입점 | `cpfr.manufacturer.agent` 에 의존 |
 | `cpfr.manufacturer.policy` | 제조사 반출 정책. `decide`(계획·출고 없이 판정)와 `compute`(범위 자르기) | 순수 함수. DataFrame 입력 |
 | `cpfr.manufacturer.audit` | 제조사 판정 한 건을 JSON 한 줄로 추가 | → `data/manufacturer/audit.jsonl` |
-| `cpfr.manufacturer.forecast` | 제조사 예측(출고 한 주 당긴 판매 대리값의 기준선 × 계획 판촉 배수). 순수 함수 | DataFrame 입력. responder·server 가 같은 함수를 부름 |
+| `cpfr.manufacturer.forecast` | 제조사 예측(출고 한 주 당긴 판매 대리값의 기준선 × 계획 판촉 종류별 배수). 순수 함수 | DataFrame 입력. responder·server 가 같은 함수를 부름 |
 | `cpfr.manufacturer.responder` | 제조사 응대 에이전트. 도구 4개(자사 상품 목록, 계획, 출고, 예측), 판정 → 조회 → 감사 → 반환 | store, policy, forecast, audit 에 의존 |
 | `cpfr.manufacturer.server` | 제조사 응대 에이전트의 A2A 서버. 토큰 하나(이 유통사), 401 + 감사, 텍스트만 모델로, 완료/실패만. 합의 메시지는 모델 없이 수신 검사 → `data/manufacturer/consensus/` 저장 | responder, forecast, audit 에 의존. a2a-sdk + ADK Runner |
 | `cpfr.retailer.forecast` | 유통사 예측(① 결과의 비판촉 주 기준선)과 근거. 순수 함수 | ① `policy.compute` 결과 프레임 입력 |
@@ -152,7 +152,7 @@ run_consensus(담당자 에이전트 도구) 또는 python -m cpfr.retailer.cons
 
 ## 계획된 구성
 
-전체 범위는 다음 흐름을 목표로 한다. 1·2 는 두 방향 모두 구현됐다(두 조직의 반출 정책, 유통사 쪽 ③ 승인 대기·재개, 방향마다 토큰 인증). 3 은 단순한 결정론적 예측 모델(기준선 + 판촉 배수)과 고정 규칙으로 구현됐다. 4 는 백테스트(여러 시점, `cpfr.evaluation`, 결과는 `docs/evaluation.md`)만 구현됐고 주입 truth 채점은 아직 없다. 에이전트는 ADK + Gemini, 조직 간 통신은 a2a-sdk 위의 A2A 다(결정 0004, 0005, 0006). 제조사 저장소를 BigQuery 로 옮길지는 정하지 않았다.
+전체 범위는 다음 흐름을 목표로 한다. 1·2 는 두 방향 모두 구현됐다(두 조직의 반출 정책, 유통사 쪽 ③ 승인 대기·재개, 방향마다 토큰 인증). 3 은 단순한 결정론적 예측 모델(기준선 + 판촉 종류별 배수)과 고정 규칙으로 구현됐다. 4 는 백테스트(여러 시점, 앞 구간에서 조정값 고르기, `cpfr.evaluation`, 결과는 `docs/evaluation.md`)만 구현됐고 주입 truth 채점은 아직 없다. 에이전트는 ADK + Gemini, 조직 간 통신은 a2a-sdk 위의 A2A 다(결정 0004, 0005, 0006). 제조사 저장소를 BigQuery 로 옮길지는 정하지 않았다.
 
 1. 조직마다 에이전트가 하나씩 뜨고, 자기 저장소만 읽는다.
 2. 상대 조직의 요청은 결정론적 반출 정책 코드를 먼저 통과한다. 통과한 결과만 요청을 처리하는 LLM 의 컨텍스트에 들어간다. 승인이 필요한 요청은 소유자의 승인을 기다리는 상태로 멈춘다.

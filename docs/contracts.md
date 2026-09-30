@@ -158,7 +158,7 @@
 - `compute(request, params, frame, effective_as_of) -> DataFrame`: `allow` 가 아닌 요청이면 `ValueError`(소유 UPC 는 다시 보지 않으므로 호출 쪽이 `decide` 를 먼저 부르고 자사 행만 넘긴다). 출고 `+7일`, 계획·예측 범위 끝(`end` 생략 시) 적용, 예측은 `effective_as_of` 이하 주 제외, `(upc, week_end_date)` 정렬. `frame` 은 계획·출고 행(값 그대로) 또는 예측 프레임.
 - 상수 `HORIZON_DAYS = 91`, `SHIPMENT_LAG_DAYS = 7`, `horizon_end(effective_as_of)`. 요청 코드 `PROMO_PLAN = "promo_plan_weekly"`, `SHIPMENTS = "shipments_weekly"`, `FORECAST = "forecast_weekly"`.
 
-**예측 — `cpfr.manufacturer.forecast.forecast(shipments, promo_plan, upcs, effective_as_of) -> DataFrame`.** 순수 함수, 디스크를 읽지 않는다. 컬럼 `upc, week_end_date, forecast_units, baseline_units, lift, promo_planned`, 예측이 있는 UPC 마다 13주(유효 기준 주 + 7일 × 1…13), `(upc, week_end_date)` 정렬. 판매 주가 유효 기준 주 이하인 출고만 쓴다(넘겨도 무시). 상수 `PROMO_THRESHOLD = 0.5`, `WINDOW_WEEKS = 13`, `HORIZON_WEEKS = 13`. 판매 대리값은 출고 주 − 7일의 판매로 보고, 기준선은 최근 13주 비판촉 주 중앙값(없으면 전체 중앙값), 판촉 배수는 기준 주 이하 모든 판촉 주의 대리값 ÷ 기준선 중앙값(없거나 기준선 0 이면 1), 계획된 판촉 주만 기준선 × 배수다.
+**예측 — `cpfr.manufacturer.forecast.forecast(shipments, promo_plan, upcs, effective_as_of) -> DataFrame`.** 순수 함수, 디스크를 읽지 않는다. 컬럼 `upc, week_end_date, forecast_units, baseline_units, lift, promo_planned`, 예측이 있는 UPC 마다 13주(유효 기준 주 + 7일 × 1…13), `(upc, week_end_date)` 정렬. 판매 주가 유효 기준 주 이하인 출고만 쓴다(넘겨도 무시). 상수 `PROMO_THRESHOLD = 0.5`, `WINDOW_WEEKS = 13`, `HORIZON_WEEKS = 13`, `BASELINE_WEEKS = 13`(호출 때 모듈 전역에서 읽는다. 평가의 `tune` 이 실행 중에만 바꿔 끼운다). 판매 대리값은 출고 주 − 7일의 판매로 보고, 기준선은 최근 창 비판촉 주 중 가장 최근 `BASELINE_WEEKS` 개의 중앙값(모자라면 있는 것, 없으면 창 전체 중앙값), 판촉 배수는 종류(`strong`: 전단 또는 진열 ≥ 0.5, `price`: 그 밖 최대 ≥ 0.5)별로 기준 주 이하 그 종류 판촉 주의 대리값 ÷ 기준선 중앙값(그 종류가 없으면 두 종류 합친 중앙값, 판촉 주가 없거나 기준선 0 이면 1). `lift` 는 그 주에 적용한 배수(판촉 아닌 주는 1.0)이고 `forecast_units = baseline_units × lift` 다.
 
 ## 제조사 응대 에이전트 — `cpfr.manufacturer.responder`
 
@@ -169,7 +169,7 @@
 | `list_own_products()` | 없음 | 자사 상품 `[{upc, description, category, sub_category, product_size}]`. 감사 없음 |
 | `promo_plan_weekly(upcs, start, end)` | `upcs: list[int] | None`(생략·빈 목록 = 자사 전체), 날짜 선택 | 행 키 `upc, week_end_date` + `feature_share, display_share, tpr_share, avg_discount` |
 | `shipments_weekly(upcs, start, end)` | 같음 | 행 키 `upc, week_end_date` + `cases, units` |
-| `forecast_weekly(upcs, start, end)` | 같음 | 행 키 `upc, week_end_date` + `forecast_units, baseline_units, lift`(실수), `promo_planned`(bool). 입력은 요청 기간과 무관하게 읽고(`upcs` 만 반영) 기간은 `compute` 가 자름 |
+| `forecast_weekly(upcs, start, end)` | 같음 | 행 키 `upc, week_end_date` + `forecast_units, baseline_units, lift`(실수, 그 주에 적용한 배수), `promo_planned`(bool). 입력은 요청 기간과 무관하게 읽고(`upcs` 만 반영) 기간은 `compute` 가 자름 |
 
 - 요청 도구 반환은 항상 세 키 `decision` ∈ {`allow`, `deny`}, `reason` ∈ {`ok`, `invalid_request`, `not_own_product`, `beyond_horizon`}, `rows`(`allow` 가 아니면 빈 목록, 날짜 `YYYY-MM-DD`, NaN → null, `(upc, week_end_date)` 순).
 - 순서: 판정 → 조회 → 감사 → 반환. 감사 실패는 예외다.
@@ -234,7 +234,7 @@
 
 ## 합의 예측 — `cpfr.retailer.consensus`
 
-**함수.** `rel_diff(r, m)`, `is_promo(plan_row)`, `combine(upc, week, r, m, plan_promo) -> 칸`, `run(*, data_dir, manufacturer_name, own_upcs, configured, effective, ask, push) -> 반환`(`ask` 는 planner 의 `ask_manufacturer`, `push(payload)` 는 데이터 조각 하나를 보내고 응답 작업을 돌려줌). 상수 `DIFF_THRESHOLD = 0.2`, `KIND = "cpfr.consensus.v1"`. 유통사 예측은 `cpfr.retailer.forecast.forecast(chain_rows, upcs, effective_as_of) -> (DataFrame[upc, week_end_date, retailer_forecast], evidence)`(순수 함수, 상수 `PROMO_THRESHOLD = 0.5`, `WINDOW_WEEKS = 13`, `HORIZON_WEEKS = 13`). 감사 기록을 쓰지 못하면 `run` 은 예외다.
+**함수.** `rel_diff(r, m)`, `is_promo(plan_row)`, `combine(upc, week, r, m, plan_promo) -> 칸`, `run(*, data_dir, manufacturer_name, own_upcs, configured, effective, ask, push) -> 반환`(`ask` 는 planner 의 `ask_manufacturer`, `push(payload)` 는 데이터 조각 하나를 보내고 응답 작업을 돌려줌). 상수 `DIFF_THRESHOLD = 0.2`, `KIND = "cpfr.consensus.v1"`. 유통사 예측은 `cpfr.retailer.forecast.forecast(chain_rows, upcs, effective_as_of) -> (DataFrame[upc, week_end_date, retailer_forecast], evidence)`(순수 함수, 상수 `PROMO_THRESHOLD = 0.5`, `WINDOW_WEEKS = 13`, `HORIZON_WEEKS = 13`, `BASELINE_WEEKS = 13`. 기준선은 최근 창 비판촉 ① 주 중 가장 최근 `BASELINE_WEEKS` 개의 중앙값이고, 근거 `weeks` 는 실제로 쓴 주만 날짜 오름차순). 합의 메시지에는 N 을 싣지 않는다. 감사 기록을 쓰지 못하면 `run` 은 예외다.
 
 **반환**(`run_consensus` 와 명령어 공통):
 
@@ -286,14 +286,15 @@
 - `metrics.origins(pos) -> list[date]`: 가림 구간 첫 주 − 7일부터 91일 간격, 시점 ≥ 첫 주 + 84일, 오름차순. 주 수가 모자라면 빈 목록.
 - `metrics.actuals(pos, upcs) -> DataFrame[upc, week_end_date, actual]`: 체인 합계(없는 조합은 행 없음). `metrics.actual_at(actual, keys) -> Series[int]`: 없는 조합은 0.
 - `metrics.is_promo(promo_plan, cells) -> Series[bool]`: 계획 행이 있고 세 비율 최대 ≥ `cpfr.retailer.forecast.PROMO_THRESHOLD`.
-- `metrics.score(cells) -> dict`: 입력은 `cells.csv` 컬럼(`promo` 는 bool, `as_of` 는 문자열). 반환 `{overall, by_promo: {promo, non_promo}, by_source: {average, manufacturer, retailer}, by_origin: {as_of: …}}`, 각 집단 `{cells, retailer|manufacturer|consensus|naive: {wape, bias}}`. Σ실제 = 0 이면 지표 null. `by_promo`·`by_source` 키는 칸이 0개여도 있다.
+- `metrics.score(cells) -> dict`: 입력은 `cells.csv` 컬럼(`promo` 는 bool, `as_of` 는 문자열). 반환 `{overall, by_promo: {promo, non_promo}, by_source: {average, manufacturer, retailer}, by_period: {dev, test}, by_origin: {as_of: …}}`, 각 집단 `{cells, retailer|manufacturer|consensus|naive: {wape, bias}}`. Σ실제 = 0 이면 지표 null. `by_promo`·`by_source`·`by_period` 키는 칸이 0개여도 있다. 상수 `DEV_END = date(2010, 12, 31)`: dev = `as_of ≤ DEV_END`, test = 나머지.
+- `tune.CANDIDATES = (3, 5, 8, 13)`, `tune.choose(candidates) -> {retailer, manufacturer}`: 조직마다 자기 예측 `overall.<조직>.wape` 가 가장 낮은 N(동률이면 큰 N, null 은 고르지 않음, 없으면 null). 합의 값은 쓰지 않는다.
 - `metrics.shipment_rounding(shipments, actual) -> {mean_units_per_week, relative, pairs}`: `actual` 의 UPC 출고 행마다 (출고 − 전 주 실제). 쌍이 없거나 Σ실제 = 0 이면 null.
 - `runner.run_origin(data_dir, as_of) -> {as_of, status: completed|aborted, reason, delivered, cells}`: 임시 디렉터리(심볼릭 링크)에서 제조사 서버(`standin.StandInLlm`, 토큰 하나, ASGI) + 유통사 `run_consensus` 를 한 번 돌리고, 완료면 저장된 유통사 기록의 칸(8개 키)을 돌려준다. 중단이면 반환의 `reason`, 예외면 `error`(표준 오류에 예외 종류 이름만). 원래 `data_dir` 의 조직 폴더에는 아무것도 쓰지 않는다.
 
 **평가 결과 파일 — `<data_dir>/evaluation/backtest/`**(실행마다 덮어씀, 커밋하지 않음)
 
 - `cells.csv`: 컬럼 정확히 `as_of,upc,week_end_date,actual,retailer,manufacturer,consensus,naive,source,flagged,promo`, `(as_of, upc, week_end_date)` 순. 날짜 `YYYY-MM-DD`, `flagged`·`promo` 는 `true`/`false`, `upc`·`actual`·`naive` 정수, 세 예측은 반올림 없는 실수. 체인 합계 칸 값만 있다.
-- `summary.json`: 키 정확히 `created_at`(UTC, `+00:00`), `manufacturer`, `horizon_weeks`(13), `step_weeks`(13), `origins`(`[{as_of, status, reason, delivered, cells}]`, 오름차순, 중단 시점 포함: `delivered` null·`cells` 0), `scored_origins`, `aborted_origins`, `cells`, `overall`, `by_promo`, `by_source`, `by_origin`(`score` 모양), `shipment_rounding`. 지표는 반올림하지 않는다. `created_at` 을 빼면 같은 입력에 같은 내용이다.
+- `summary.json`: 키 정확히 `created_at`(UTC, `+00:00`), `manufacturer`, `horizon_weeks`(13), `step_weeks`(13), `origins`(`[{as_of, status, reason, delivered, cells}]`, 오름차순, 중단 시점 포함: `delivered` null·`cells` 0), `scored_origins`, `aborted_origins`, `cells`, `overall`, `by_promo`, `by_source`, `by_period`, `by_origin`(`score` 모양), `shipment_rounding`. 지표는 반올림하지 않는다. `created_at` 을 빼면 같은 입력에 같은 내용이다.
 
 ## 명령행
 
@@ -308,4 +309,5 @@
 | `python -m cpfr.manufacturer.server` | `CPFR_DATA_DIR`, `CPFR_AS_OF`, `CPFR_MODEL`, `CPFR_PARTNER_TOKENS`(기본 `data/manufacturer/partners.json`), `CPFR_HOST`(기본 `localhost`), `CPFR_PORT`(기본 `8002`), Gemini 키 | 제조사 A2A 서버 | 토큰 파일이 없거나, 비었거나, 형식이 틀렸거나, 항목이 둘 이상이면 종료 코드 2 |
 | `python -m cpfr.retailer.consensus` | `CPFR_MANUFACTURER_URL`, `CPFR_MANUFACTURER_TOKEN`, `CPFR_MANUFACTURER_NAME`(필수), `CPFR_AS_OF`, `CPFR_DATA_DIR`. Gemini 키 불필요(제조사 서버 쪽 응대 모델에는 필요) | 표준 출력에 합의 반환 JSON | `completed` 면 0(전달 실패여도), `aborted` 면 1, 설정 오류(필수 환경 변수 누락, 유통사 `products` 에 없는 제조사 이름, 유통사 DB 없음)는 2(표준 오류에 한 줄) |
 | `python -m cpfr.evaluation.backtest [DATA_DIR]` | `DATA_DIR/raw/transactions.parquet`, `DATA_DIR/retailer/retailer.duckdb`, `DATA_DIR/manufacturer/{products,shipments,promo_plan}.parquet`. 환경 변수·Gemini 키 불필요 | `DATA_DIR/evaluation/backtest/{cells.csv,summary.json}`, 표준 출력에 summary JSON | 채점 시점이 하나 이상이면 0, 모두 중단이거나 시점이 없으면 1(파일은 씀), 입력 파일이 없으면 2(표준 오류에 `missing input: <경로>`) |
+| `python -m cpfr.evaluation.tune [DATA_DIR]` | backtest 와 같음 | `DATA_DIR/evaluation/tune/summary.json`(키 정확히 `created_at`, `manufacturer`, `dev_end`, `origins`(앞 구간 시점만), `candidates`(N 오름차순, 원소 키 `baseline_weeks, scored_origins, aborted_origins, cells, overall, by_source`), `chosen: {retailer, manufacturer}`), 표준 출력에 같은 JSON. 두 조직 `BASELINE_WEEKS` 를 후보마다 실행 중에만 바꿔 끼우고 되돌린다. 뒤 구간 시점은 실행하지 않는다 | 두 조직 모두 고르면 0, 어느 쪽이든 null 이면 1(파일은 씀), 입력 파일이 없으면 2 |
 | `adk run agents/retailer_planner` / `adk web agents` | `CPFR_MANUFACTURER_URL`, `CPFR_MANUFACTURER_TOKEN`, `CPFR_MANUFACTURER_NAME`(필수), `CPFR_AS_OF`, `CPFR_DATA_DIR`, `CPFR_MODEL`, Gemini 키 | 유통사 담당자 에이전트와 대화 | 필수 값이 없으면 로드 실패, 제조사 이름이 없는 이름이면 `ValueError` |

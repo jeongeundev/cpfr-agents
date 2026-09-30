@@ -115,6 +115,11 @@
 **판촉 문턱 상수가 두 조직에 따로 있다.**
 - `cpfr.manufacturer.forecast.PROMO_THRESHOLD` 와 `cpfr.retailer.forecast.PROMO_THRESHOLD`(둘 다 0.5). 조직 코드가 서로 import 하지 못해서다. 한쪽만 바꾸면 제조사 `promo_planned` 와 유통사가 계산한 판촉 여부가 어긋난다(합의는 유통사 계산만 쓰므로 숫자는 일관되지만 설명이 어긋난다). 바꿀 때는 두 상수와 두 경계 검사의 0.5 확인을 함께 바꾼다.
 
+**예측 상수는 호출 때 모듈 전역에서 읽어야 한다.**
+- 증상: 평가 `tune` 이 `BASELINE_WEEKS` 를 바꿔 끼워도 결과가 후보마다 같다.
+- 원인: 예측 함수가 상수를 기본 인자로 묶거나(`def forecast(..., n=BASELINE_WEEKS)`), 다른 모듈이 `from ... import BASELINE_WEEKS` 로 값을 복사해 쓰면, 모듈 속성을 바꿔도 그 값이 보이지 않는다.
+- 대응: 두 `forecast` 함수 본문에서 `BASELINE_WEEKS` 를 이름으로 읽는다. 두 예측 테스트에 monkeypatch 로 값을 바꾸면 결과가 바뀌는 테스트가 있다.
+
 **합의 메시지의 `created_at` 은 UTC 오프셋이 있어야 한다.**
 - 증상: 오프셋 없는 시각(`datetime.utcnow().isoformat()`)을 보내면 제조사 수신이 `invalid_request` 로 거부한다.
 - 원인: 수신 형식 검사가 `datetime.fromisoformat(...).utcoffset() == 0` 을 요구한다. 실행 번호도 파일 이름이 되므로 소문자 표준 UUID 문자열(`str(uuid.uuid4())`)만 받는다.
@@ -168,7 +173,8 @@
 4. 확인: `uv run pytest` 전체 통과, 실데이터가 있으면 `tests/test_build.py` 도 통과.
 
 **예측 모델·합의 규칙을 바꾼 뒤 평가를 다시 돌릴 때**
+0. 조정값을 고를 일이 있으면 먼저 `uv run python -m cpfr.evaluation.tune` 으로 앞 구간만 보고 고르고 코드에 고정한다. 그 전에는 실데이터가 닿는 환경에서 `backtest` 명령과 `tests/test_evaluation_realdata.py` 를 돌리지 않는다(뒤 구간 점수가 미리 계산된다). 게이트는 `uv run pytest --ignore=tests/test_evaluation_realdata.py`. 최종 백테스트 전에 이전 `data/evaluation/backtest/cells.csv` 를 따로 복사해 둔다(이전·이후 비교용).
 1. `uv run python -m cpfr.evaluation.backtest` 를 돌리고 종료 코드와 `origins[].status` 를 본다(중단 시점이 생기면 `reason` 을 문서에 적는다).
-2. `docs/evaluation.md` 의 표를 `summary.json` 에서 다시 옮기고(표시 반올림만), README 의 전체 WAPE 네 개를 맞춘다. 칸별 값은 옮기지 않는다.
+2. `docs/evaluation.md` 의 표를 `summary.json` 에서 다시 옮기고(표시 반올림만), README 의 전체 WAPE 표를 맞춘다. 칸별 값은 옮기지 않는다.
 3. 판촉 문턱을 바꾸면 `cpfr.evaluation.metrics.is_promo` 도 따라 바뀐다(유통사 상수를 import). 제조사 상수는 따로 바꿔야 한다.
 4. 확인: `uv run pytest` 전체 통과, 실데이터가 있으면 `tests/test_evaluation_realdata.py` 도 통과.
