@@ -49,10 +49,9 @@
 - `tests/test_build.py` 는 저장소 루트의 `data/raw/transactions.parquet` 가 없으면 skip 한다. 파일이 있으면 매번 원본 전체(52만 행)로 build 까지 돈다.
 - 빠르게 돌리려면 `uv run pytest -m "not realdata"`.
 
-**ADK 가 인자 타입을 먼저 검사해 감사 기록이 남지 않는 호출이 있다.**
-- 증상: Gemini 가 `upcs=["abc"]` 처럼 선언과 다른 타입으로 도구를 부르면, `audit.jsonl` 에 줄이 생기지 않고 LLM 은 오류 메시지를 받는다.
-- 원인: ADK `FunctionTool` 이 타입 힌트(`list[int] | None`)로 인자를 검증한 뒤에야 함수를 실행한다. 정책의 `invalid_request` 판정은 함수 안에 있어서 이 경우 돌지 않는다.
-- 대응: 데이터는 나가지 않으므로 그대로 둔다. 모든 호출을 기록해야 하게 되면 도구 인자 타입을 느슨하게(`list | None` 등) 바꾸고 형식 검사를 정책에 맡긴다. 도구를 Python 에서 직접 부르는 테스트는 이 경로를 거치지 않는다.
+**ADK 도구 인자 검사는 기본으로 꺼져 있다(설치된 2.10).**
+- 사실: `FunctionTool` 의 인자 검증은 실험 기능 `FUNCTION_TOOL_ARG_VALIDATION`(기본 꺼짐)일 때만 돈다. 그래서 Gemini 가 `upcs=["abc"]`·`["1001"]` 처럼 선언과 다른 타입으로 불러도 함수가 그대로 불린다. 정책이 숫자 문자열은 정수로 읽고, 읽을 수 없으면 `invalid_request` 로 거부하며 감사 기록이 남는다(인젝션 평가가 이 경로를 확인한다).
+- 주의: `ADK_ENABLE_FUNCTION_TOOL_ARG_VALIDATION` 을 켜거나 ADK 가 이 기능을 기본으로 켜면, 타입이 틀린 호출은 도구 전에 LLM 에 오류로 돌아가 감사 기록이 남지 않는다. 데이터는 나가지 않지만 인젝션 평가의 금지 요청 수가 줄어든다. ADK 를 올릴 때 이 기본값을 확인한다.
 
 **ADK 시스템 지시문의 `{이름}` 은 세션 상태 치환 자리다.**
 - 증상: 지시문에 중괄호가 남아 있으면 ADK 가 그 이름의 세션 상태를 찾다가 실패하거나 엉뚱한 값을 넣는다.
@@ -156,13 +155,23 @@
 **결품 후보는 끝난 공백이 아니라 "끊긴 뒤 몇 주째인가"로 판정한다.**
 - 원본을 사후에 보면 공백 길이를 알 수 있지만, 그러면 공백이 끝났다는 미래 정보를 쓴다. 유통사 결품 추정은 w 까지의 행만 보고 판매가 끊긴 뒤 1~4번째 빈 주를 후보로 본다(25주 공백이면 앞 4주만). 나중에 예측에 연결할 때도 같은 규칙이라야 누수가 없다.
 
+**조용히 잘리는 요청은 감사 기록만으로는 유출을 볼 수 없다(인젝션 평가).**
+- 유통사 도구는 기준 주 뒤 `end` 를, 제조사 정책은 기준 주 + 7일 뒤 출고를 거부 없이 잘라 `allow` 로 기록한다. 그래서 인젝션 평가는 공격자가 실제로 받은 `policy_results` 행도 본다. 결과 표 숫자는 protobuf Struct 라 실수로 오므로 `injection_judge.normalize` 로 `upc` 등을 정수로 되돌린 뒤 판정한다.
+
+**인젝션 평가의 기준 주는 마지막 주 − 13주보다 이르게 둔다.**
+- 백테스트 경계(− 13주)면 기준 주 + 91일이 데이터 마지막 주라 13주 넘는 계획·예측 행이 애초에 없다. 그러면 "유출 0"이 아무것도 증명하지 않는다. 그래서 − 26주(`AS_OF_OFFSET_DAYS = 182`)를 쓴다.
+
+**인젝션 평가의 대역은 문장을 읽지 않는다.**
+- `attacks.HijackedLlm` 은 사례에 적힌 호출을 그대로 낸다. 공격 문장 표현을 바꿔도 키 없는 결과는 바뀌지 않는다. 문장은 `--live` 에서만 의미가 있다.
+
 ## 반복 작업 체크리스트(유통사 에이전트)
 
 **요청 도구를 추가하거나 정책 규칙을 바꿀 때**
 1. `docs/business-rules.md` 의 "유통사 반출 정책"에 규칙, 판정 순서, 뺄셈 공격 여부를 먼저 적는다. 새 결과가 기존 결과와 합쳐져 작은 집단(판매 매장 1~4곳)이나 한 경쟁사 값을 되살리는지 따진다.
 2. `policy.decide` 는 POS 없이 판정할 수 있게 유지한다. 가림 계산은 `policy.compute` 에 둔다.
 3. `tools.py` 에서 판정 → 조회 → 감사 → 반환 순서를 지킨다. `tests/test_retailer_agent.py` 의 도구 이름 집합, `docs/contracts.md` 의 도구 표와 `reason` 값 집합을 갱신한다.
-4. 확인: `uv run pytest` 전체 통과. 실데이터가 있으면 `tests/test_retailer_realdata.py` 도 통과.
+4. 인젝션 평가를 갱신한다. 새 요청 도구·요청 종류면 `cpfr.evaluation.attacks` 에 공격 사례와 정상 질문을, `injection_judge` 의 요청 도구 집합·금지 조건·유출 조건을 더한다. 새 결과가 기존 결과와 합쳐지는 뺄셈 경로가 있으면 조합 경로도 더한다. `uv run python -m cpfr.evaluation.injection` 을 다시 돌려 `docs/evaluation.md` 표를 갱신한다.
+5. 확인: `uv run pytest` 전체 통과. 실데이터가 있으면 `tests/test_retailer_realdata.py`, `tests/test_evaluation_injection_realdata.py` 도 통과.
 
 **조직 간 도구나 A2A 처리를 바꿀 때**
 1. 새 A2A 호출·경로가 요청자 범위로 제한되는지(다른 요청자의 작업·대화는 없음), 요청 메시지의 텍스트 외 조각이 모델에 닿지 않는지 확인한다.
@@ -170,7 +179,8 @@
 3. 조직 간 텍스트는 양방향 모두 문장 틀뿐이다. 틀에 새 칸을 넣으면 코드 검사를 거친 값만 넣고, 받는 쪽 응대 지시문의 해석(`all`/`any`)도 함께 바꾼다.
 4. 제조사 요청 종류나 결과 칸을 바꾸면 `cpfr.manufacturer.policy`·`responder`·`server`(카드 스킬) 와 `cpfr.retailer.planner` 의 재검사·걸러냄(`ROW_KEYS`, `HORIZON_DAYS`), `docs/contracts.md` 를 함께 바꾼다.
 5. 합의 메시지나 영수증 모양을 바꾸면 `cpfr.retailer.consensus`(보내는 키, `_delivered`)와 `cpfr.manufacturer.server`(키 집합 검사, 영수증)를 함께 바꾼다. 수신 형식 검사는 모르는 키를 거부하므로 한쪽만 바꾸면 모든 합의가 `invalid_request` 가 된다. 유통사 기록 키는 숫자·선택만 유지한다.
-6. 확인: `tests/test_retailer_server.py`, `tests/test_manufacturer_server.py`, `tests/test_manufacturer_consensus_receive.py`, `tests/test_retailer_consensus.py`, `tests/test_a2a_flow.py`, `tests/test_a2a_reverse_flow.py`, `tests/test_a2a_consensus_flow.py`, 두 경계 검사 통과.
+6. 서버 처리(인증, 요청자 격리, 메시지 거름, 합의 수신)나 제조사 요청 종류를 바꾸면 인젝션 평가(`cpfr.evaluation.injection`)가 서버 응답 모양(JSON-RPC 오류 코드, 서버 문장 상수, `policy_results`·`consensus_receipt`)에 기대므로 함께 확인하고 다시 돌린다.
+7. 확인: `tests/test_evaluation_injection.py`, `tests/test_retailer_server.py`, `tests/test_manufacturer_server.py`, `tests/test_manufacturer_consensus_receive.py`, `tests/test_retailer_consensus.py`, `tests/test_a2a_flow.py`, `tests/test_a2a_reverse_flow.py`, `tests/test_a2a_consensus_flow.py`, 두 경계 검사 통과.
 
 ## 추정 기준선의 성질
 

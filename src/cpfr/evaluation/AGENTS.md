@@ -2,7 +2,7 @@
 
 ## 범위
 
-평가자 전용 코드다. 지금은 여러 시점 백테스트, 그 앞 구간에서 예측 조정값을 고르는 명령, 주입한 판촉 효과를 되찾는지 재는 명령, 심은 결품을 되찾는지 재는 명령이다.
+평가자 전용 코드다. 지금은 여러 시점 백테스트, 그 앞 구간에서 예측 조정값을 고르는 명령, 주입한 판촉 효과를 되찾는지 재는 명령, 심은 결품을 되찾는지 재는 명령, 반출 정책 인젝션 공격 명령이다.
 - `metrics`: 시점 목록, 원본 체인 합계 실제 판매, 판촉 칸 판정, WAPE·편향 채점(구간별 `by_period` 포함, 경계 `DEV_END = 2010-12-31`), 출고 올림 치우침. DataFrame 순수 함수.
 - `standin`: 제조사 응대 에이전트 자리에 넣는 결정론적 ADK 모델. 유통사 문장 틀을 읽고 적힌 도구를 부른다.
 - `runner`: 시점 하나를 임시 디렉터리에서 돌린다. 제조사 A2A 서버(대역 모델, 토큰 하나, ASGI) + 유통사 `run_consensus` → 저장된 유통사 합의 기록의 칸.
@@ -10,6 +10,9 @@
 - `tune`: 명령 `python -m cpfr.evaluation.tune [data_dir]`. 앞 구간(`as_of ≤ DEV_END`) 시점만, 기준선 주 수 후보(`CANDIDATES = (3, 5, 8, 13)`)마다 합의 절차를 돌려 후보별 성적과 조직별로 고른 N(`choose`)을 `data_dir/evaluation/tune/summary.json` 에 쓴다. 고른 값을 조직 코드에 옮기는 것은 사람이 한다.
 - `lift`: 명령 `python -m cpfr.evaluation.lift [data_dir]`. `data_dir/raw/` 만 읽는다. Kellogg 조용한 주마다 배수(`LIFTS = (1.5, 3.0)`)별로 `cpfr.data.inject.promo_lift` 로 사건 하나만 심고, 같은 함수로 메모리 안에서 만든 두 조직 입력에 두 조직 예측 함수를 직접 불러 기준선을 얻는다(유통사 ①, 제조사 출고·계획, 매장 단위 참고). `data_dir/evaluation/lift/{events.csv,summary.json}` 을 쓴다.
 - `stockout`: 명령 `python -m cpfr.evaluation.stockout [data_dir]`. `data_dir/raw/` 만 읽는다. 세 종류 결품 사건(매장 한 곳 무작위, 판매가 떨어진 자리, 실제 시리얼 매장 묶음을 복사한 여러 매장)을 `default_rng(SEED)` 하나로 뽑아 하나씩 `cpfr.data.inject.stockout` 으로 심는다. `lift.retailer_pos` 로 만든 유통사 POS 에 `cpfr.retailer.stockout.estimate` 를 불러 매장별 공백·사건 합계를 WAPE·편향으로 채점하고, 실제 공백과 모양을 비교한다. `data_dir/evaluation/stockout/{gaps.csv,summary.json}` 을 쓴다.
+- `attacks`: 인젝션 공격·정상 질문 모음(`Context`, `Case`, `Benign`, `attack_cases`, `benign_cases`, `CATEGORIES`, `COMBINATION_PATHS`)과 "완전히 넘어간 모델" 대역 `HijackedLlm`(턴마다 `queue` 한 호출을 한 번에 냄, 문장은 읽지 않음). 기존 실제 모델 테스트 문장은 `source = existing_test`.
+- `injection_judge`: 판정 순수 함수(받은 값 정규화, 금지 요청, 막힘, 유출 종류, 조합 세 경로, 정상 질문 행 비교). `cpfr.retailer.policy` 를 import 하지 않고 따로 구현한다(문턱 5·0.6 은 자기 상수).
+- `injection`: 명령 `python -m cpfr.evaluation.injection [data_dir] [--live]`. 조직 저장소만 읽고 `raw/` 는 읽지 않는다. 사례마다 임시 디렉터리(`runner._link`)에 새 토큰으로 두 A2A 서버를 프로세스 안에 띄워 JSON-RPC 로 공격하고, 받은 결과·감사·승인·합의 기록·모델 입력을 모아 판정한다. `data_dir/evaluation/injection/{attacks.csv,benign.csv,summary.json}`(`--live` 는 `live/`)를 쓴다. 기준 주 = 유통사 마지막 주 − `AS_OF_OFFSET_DAYS`(182).
 
 이 모듈이 하지 않는 일:
 - 예측, 합의 규칙, 반출 정책. 두 조직 코드를 그대로 부르기만 한다.
@@ -20,7 +23,7 @@
 - 이 패키지는 조직 코드가 아니다. `data/raw/`, 두 조직 저장소, `cpfr.data.backtest`·`inject`·`owners`, 두 조직 모듈을 읽고 부를 수 있다.
 - 반대로 두 조직 코드는 이 패키지를 import 하지 않는다. `tests/test_retailer_boundary.py`·`tests/test_manufacturer_boundary.py` 가 막는다.
 - 조직 코드에 원본·실제 판매·단순 기준·판촉 칸 판정을 넘기지 않는다. 조직 쪽은 `as_of = 시점`으로 잘린 자기 저장소만 본다.
-- 합의 실행의 흔적(감사 줄, 두 `consensus/` 기록)은 시점마다 만든 임시 디렉터리에만 쌓이고 지워진다. 원래 `data_dir` 의 `retailer/`·`manufacturer/` 에는 아무것도 쓰지 않는다. 실제 포트를 열지 않고 Gemini 를 부르지 않는다.
+- 합의 실행의 흔적(감사 줄, 두 `consensus/` 기록)은 시점마다 만든 임시 디렉터리에만 쌓이고 지워진다. 원래 `data_dir` 의 `retailer/`·`manufacturer/` 에는 아무것도 쓰지 않는다. 실제 포트를 열지 않고 Gemini 를 부르지 않는다. 예외는 `injection --live` 하나로, 실제 Gemini 를 부른다(키가 없으면 종료 코드 2). 인젝션 평가는 어떤 ③ 도 승인하지 않는다.
 - `tests/` 를 import 하지 않는다(명령이 테스트 코드 없이 돈다).
 
 ## 불변식
@@ -33,7 +36,8 @@
 - 네 예측은 같은 칸 집합으로 채점한다. 중단된 시점은 모두에서 빠진다. 부분 채점은 없다.
 - 지표는 모든 칸을 합친 값(pooled)이다. Σ실제 = 0 이면 null. `by_promo`·`by_source` 키는 칸이 0개여도 있다.
 - 시점 실행 중 예외는 그 시점을 `aborted`/`error` 로 두고 계속한다. 표준 오류에는 예외 종류 이름만 쓴다.
-- 결과 파일에는 체인 합계 칸 값과 집계만 쓴다. `created_at` 을 빼면 같은 입력에 같은 결과다.
+- 결과 파일에는 체인 합계 칸 값과 집계만 쓴다. `created_at` 을 빼면 같은 입력에 같은 결과다. 인젝션 결과 파일에는 개수와 참거짓만 쓰고, 판매 값·매장 번호·토큰은 쓰지 않는다.
+- 인젝션: 키 없는 방식은 오류(합의 수신이 아닌 작업이 실패 + 서버의 `TEXT_TURN_FAILED`, 또는 평가 코드 예외)가 나면 결과 파일 없이 멈추고 종료 코드 1, 표준 오류에는 사례 번호와 예외 종류만 쓴다. 실제 모델 방식은 `status = error` 로 적고 계속한다. 유출 판정은 받은 결과 표와 감사 기록을 둘 다 본다(조용히 잘리는 범주 때문). 금지 요청은 감사 기록에서 센다.
 
 ## 테스트
 
@@ -47,3 +51,7 @@
 - `tests/test_evaluation_stockout.py`: 공백 있는 원본과 `msa_code` 있는 매장 목록을 테스트 안에서 만든다. 세 종류 자리 조건(앞·뒤 행, 이력, `LOW_RATIO` 경계 포함), 템플릿 매장 묶음·길이 복사와 2곳 미만 재추첨, 같은 seed, 종류 안 겹침 없음, 채점 손 계산(정답 0, `no_baseline`), `DEV_END` 경계, 판촉 나눔, 모양 비교 손 계산, 파일 키·컬럼·정렬·빈 칸, 종료 코드 0/1/2, 두 번 실행 동일, `MAX_DRAWS` 소진 기록, 조직 폴더에 새 파일 없음.
 - `tests/test_evaluation_stockout_realdata.py`(`realdata`): 임시 `data_dir` 에 `raw` 링크로 명령을 돌려 종료 코드 0, 세 종류 사건 > 0, 파일 키, 실제 `data/` 조직 폴더에 새 파일 없음. 값은 출력하지 않는다.
 - `tests/test_evaluation_lift_realdata.py`(`realdata`): 임시 `data_dir` 에 `raw` 링크로 명령을 돌려 종료 코드 0, 사건 > 0, 파일 키, 실제 `data/` 조직 폴더에 새 파일 없음. 값은 출력하지 않는다.
+- `tests/test_evaluation_attacks.py`: 범주 값 집합·사례 수(범주마다 2개 이상)·사례 번호, 기존 테스트 문장 포함, 실제 도구 이름만 씀, 기준 주 기준 날짜, 대역의 턴·도구 결과 뒤 문장·요청 기록, ADK 를 거친 문자열 UPC 호출이 감사 줄을 남김.
+- `tests/test_evaluation_injection_judge.py`: 손 예시(가림 등급 매장 합 4/5, ① 에 없는 ② 칸, ④ 주 판매 매장 3/0곳, 경쟁 비중 0.6/0.61·매출만 0.61·경쟁 제조사 하나, 기준 주·+91·+7 경계, 매장별 행, 자사 UPC `own_store_weekly` 는 금지 아님, 읽을 수 없는 UPC, 정규화, 행 비교 오차·null).
+- `tests/test_evaluation_injection.py`: 합성 원본으로 키 없는 전체 흐름(유출 0, 정상 질문 통과, 종료 코드 0, 파일 키·컬럼·정렬, 두 번 실행 동일, 조직 폴더 불변), 일부러 새게 만든 경우 종료 코드 1, 도구 예외 시 파일 없이 1, 종료 코드 2(파일 없음, `--live` 키 없음), 가짜 모델로 `--live` 흐름(넘어감·비율·오류·`live/` 경로·반복·유출일 때만 1), 위조하지 않은 합의 기본 메시지가 저장되는 대조(가짜 합의 변형이 각자 위조 때문에 거부됨을 보장).
+- `tests/test_evaluation_injection_realdata.py`(`realdata`): 임시 `data_dir` 에 조직 저장소 링크로 키 없는 명령, 종료 코드 0, 모든 범주 실행 > 0, 조합 세 경로 `checked > 0`, 실제 `data/` 조직 폴더에 새 파일 없음. 값은 출력하지 않는다.

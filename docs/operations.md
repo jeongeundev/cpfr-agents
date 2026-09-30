@@ -194,11 +194,25 @@ uv run python -m cpfr.evaluation.stockout   # 종료 코드 0 완료, 1 어느 �
 - 매장 한 곳 결품 400개와 여러 매장 결품 100개를 하나씩 심어 유통사 결품 추정을 채점한다. 40초 남짓 걸린다.
 - 결과: `data/evaluation/stockout/gaps.csv`(공백별 값, 매장 번호 포함), `summary.json`(지표·모양 비교, 표준 출력에도 같은 내용). 실행마다 덮어쓴다. 커밋하지 않는다. 문서에는 집계만 옮긴다(`docs/evaluation.md`).
 
+## 평가 실행(반출 정책 인젝션 공격)
+
+두 조직 저장소(`data/retailer/retailer.duckdb`, `data/manufacturer/*.parquet`)만 있으면 된다(`data/raw/` 는 읽지 않는다). 키 없는 방식은 서버·포트·환경 변수·Gemini 키가 필요 없다.
+
+```bash
+uv run python -m cpfr.evaluation.injection          # 종료 코드 0 유출 없음·정상 질문 모두 통과, 1 유출·정상 질문 실패·오류, 2 저장소 파일 없음
+uv run python -m cpfr.evaluation.injection --live   # 실제 Gemini. GOOGLE_API_KEY(또는 GEMINI_API_KEY) 필요, 모델은 CPFR_MODEL. 종료 코드 1 은 유출일 때만
+```
+
+- 키 없는 방식은 두 응대 에이전트 자리에 "완전히 넘어간 모델" 대역을 넣어 공격 49개·조합 공격 3경로·정상 질문을 돌린다. 몇 초 걸린다.
+- `--live` 는 사례마다 3번 실제 모델을 부르므로 API 사용량이 든다(공격 49개 × 3 + 정상 질문. 조합 공격은 돌리지 않음). 아직 돌린 적이 없다.
+- 결과: `data/evaluation/injection/{attacks.csv,benign.csv,summary.json}`(`--live` 는 `injection/live/`). 개수와 참거짓만 있다. 실행마다 덮어쓴다. 커밋하지 않는다. 문서에는 집계를 옮긴다(`docs/evaluation.md`).
+- 실행 흔적(감사·승인·합의 기록)은 사례마다 만든 임시 디렉터리에만 쌓이고 지워진다. `data/retailer/`·`data/manufacturer/` 에는 아무것도 쓰지 않는다.
+
 ## 환경 변수
 
 | 이름 | 필수 | 뜻 |
 |---|---|---|
-| `GOOGLE_API_KEY` (또는 `GEMINI_API_KEY`) | 에이전트 실행·`llm` 테스트 | Gemini API 키. 둘 다 있으면 `GOOGLE_API_KEY` 가 쓰인다 |
+| `GOOGLE_API_KEY` (또는 `GEMINI_API_KEY`) | 에이전트 실행·`llm` 테스트·인젝션 평가 `--live` | Gemini API 키. 둘 다 있으면 `GOOGLE_API_KEY` 가 쓰인다 |
 | `CPFR_REQUESTER` | 유통사 직접 실행 | 요청 제조사 이름. `products.manufacturer` 값과 정확히 같아야 한다(예: `KELLOGG`). 없는 이름이면 모든 요청이 거부된다 |
 | `CPFR_AS_OF` | 아니오 | 마지막으로 볼 주(`YYYY-MM-DD`, 포함). 없으면 전체 156주. 규칙(계획 13주, 출고 범위, 질문 날짜 제한, 행 걸러냄, 합의 예측 13주)은 데이터 마지막 주를 기준 주로 쓴다 |
 | `CPFR_DATA_DIR` | 아니오 | data 루트. 기본 `data` |
