@@ -23,7 +23,7 @@
 
 | 주체 | 허용 | 금지 |
 |---|---|---|
-| 유통사 코드·에이전트 | `data/retailer/retailer.duckdb` 읽기 전용 연결, `data/retailer/audit.jsonl` 추가 쓰기, `data/retailer/approvals.json` 읽기·쓰기(서버와 승인 명령어만), `data/retailer/partners.json` 읽기(서버만), `data/retailer/consensus/` 새 파일 쓰기(`cpfr.retailer.consensus` 만) | `data/manufacturer/`, `data/raw/`, truth, 가림 구간 읽기. `cpfr.evaluation`·`cpfr.data.inject/backtest/owners/build/fetch` import. 유통사 DB 에 쓰기. 기준 주 뒤의 행 읽기. 응대 쪽(`server`, `tools`, `agent`, `policy`, `store`, `audit`, `approvals`, `agents/retailer/`)이 `consensus/` 경로를 만들거나 `cpfr.retailer.consensus`·`cpfr.retailer.stockout` 을 import 하는 것 |
+| 유통사 코드·에이전트 | `data/retailer/retailer.duckdb` 읽기 전용 연결, `data/retailer/audit.jsonl` 추가 쓰기, `data/retailer/approvals.json` 읽기·쓰기(서버와 승인 명령어만), `data/retailer/partners.json` 읽기(서버만), `data/retailer/consensus/` 새 파일 쓰기·읽기와 `delivered` false → true 교체(`cpfr.retailer.consensus` 만) | `data/manufacturer/`, `data/raw/`, truth, 가림 구간 읽기. `cpfr.evaluation`·`cpfr.data.inject/backtest/owners/build/fetch` import. 유통사 DB 에 쓰기. 기준 주 뒤의 행 읽기. 응대 쪽(`server`, `tools`, `agent`, `policy`, `store`, `audit`, `approvals`, `agents/retailer/`)이 `consensus/` 경로를 만들거나 `cpfr.retailer.consensus`·`cpfr.retailer.stockout` 을 import 하는 것 |
 | 제조사 코드·에이전트 | `data/manufacturer/` 읽기, `data/manufacturer/audit.jsonl` 추가 쓰기, `data/manufacturer/partners.json` 읽기(서버만), `data/manufacturer/consensus/` 새 파일 쓰기(서버의 합의 수신 경로만), 유통사 A2A 서버 호출(토큰) | `data/retailer/`, `data/raw/`, truth, 가림 구간 읽기. `cpfr.retailer`·`cpfr.evaluation`·`cpfr.data.inject/backtest/owners/build/fetch` import. 유통사에 모델이 쓴 자유 문장 보내기. 출고의 기준 주 + 7일 뒤 행 읽기 |
 | 유통사 담당자 에이전트(`cpfr.retailer.planner`, 합의 절차 `cpfr.retailer.consensus`) | 유통사 DB 읽기 전용(기준 주 이하), 제조사 A2A 서버 호출(토큰), 합의 메시지 전송(데이터 조각 하나, 받는 쪽 확인 뒤) | 어떤 서버로도 게시되는 것. 경쟁사 UPC·모델이 쓴 문장을 제조사에 보내기. ① 을 그 제조사 이름으로 통과하지 않은 값으로 유통사 예측·근거를 만드는 것. 합의 기록에 제조사 계획 값·기준선·배수·유통사 근거를 쓰는 것. 제조사 모델의 문장을 받기. `cpfr.manufacturer`·금지 `cpfr.data` 모듈 import. `data/manufacturer/`·`data/raw/` 읽기 |
 | 외부 요청을 처리하는 LLM(유통사 응대, 제조사 응대) | 반출 정책을 통과한 결과, 요청자 자사 상품 목록(제조사 응대는 자사 상품 목록), 요청 메시지의 텍스트 조각만 컨텍스트에 받음 | 정책 통과 전의 원시 행, 경쟁사 상품 목록, 시스템 지시문 속 데이터 값을 받는 것. 제조사 응대 LLM 이 유통사 합의 메시지(유통사 숫자·근거)를 받는 것. 요청자·기준 주·데이터 경로를 도구 인자로 바꾸는 것 |
@@ -48,12 +48,13 @@
 - **받는 쪽 확인.** 제조사 예측 행의 UPC 가 하나라도 그 제조사 상품이 아니면 합의를 중단하고 아무것도 보내지 않는다. 제조사 주소·토큰·이름이 따로 설정되므로, 잘못 설정하면 이 제조사의 판매 근거가 다른 서버로 갈 수 있기 때문이다.
 - **합의 실행에는 별도 확인이 없다.** `run_consensus` 를 부르면 계산부터 전송까지 바로 일어난다. 보내는 값이 모두 제조사가 ① 로 이미 받을 수 있는 값이고 실행마다 새 기록이라, 모델이 스스로 부르거나 인젝션으로 불려도 새로 새는 값이 없다는 판단이다.
 - **유통사 합의 기록은 숫자만, 응대 쪽은 못 읽는다.** 유통사 기록에는 칸 숫자와 `source` 만 있다. 유통사 응대 쪽 모듈과 `agents/retailer/` 는 `consensus` 를 import 하지도, 그 경로를 만들지도 않는다. 여러 제조사에게 답하는 유통사 서버를 통해 Kellogg 관련 숫자가 경쟁 제조사 응대로 가는 길을 막는다.
-- **제조사 수신 경로는 모델을 부르지 않는다.** 형식(모르는 키 거부, 임의 텍스트가 저장되지 않게) → 자사 UPC → 기준 주 → 칸 집합 → 제조사 예측 재계산 비교 → 중복 실행 순으로 코드가 판정하고, 저장 여부를 영수증(`consensus_receipt`)으로 돌려준다. 유통사는 영수증의 값만 보고 서버 문장은 읽지 않는다.
+- **재전송은 같은 값만 다시 보낸다.** 칸·실행 번호·시각은 유통사 기록 그대로이고, 근거는 다시 계산해 유통사 예측이 기록과 같을 때만 보낸다(유통사 기록은 여전히 숫자만). 보내기 전에 `forecast_weekly` 를 다시 물어 받은 행이 모두 그 제조사 상품인지 확인하고(받는 쪽 확인), `consensus_resend` 감사 줄을 쓴다. 영수증에서는 정해진 이유 값만 받고 제조사 문장·임의 문자열은 반환에 싣지 않는다. 담당자 모델은 직원이 요청할 때만 재전송한다.
+- **제조사 수신 경로는 모델을 부르지 않는다.** 형식(모르는 키 거부, 임의 텍스트가 저장되지 않게) → 중복 실행(인증된 유통사에게 실행 번호가 있다는 사실만 알림) → 자사 UPC → 기준 주 → 칸 집합 → 제조사 예측 재계산 비교 순으로 코드가 판정하고, 저장 여부를 영수증(`consensus_receipt`)으로 돌려준다. 유통사는 영수증의 값만 보고 서버 문장은 읽지 않는다.
 - 결과 표 재검사: 유통사 담당자 도구는 `policy_results` 를 칸마다 다시 검사한다(요청 코드·판정·이유 값 집합, 날짜 형식, UPC 정수, 계획·출고 값은 숫자 또는 null, 예측 값은 null 이 아닌 유한한 숫자와 bool `promo_planned`). 어긋나면 호출 전체가 `failed` 이고, 모르는 키는 버린다.
 
 ## 감사 기록
 
-- 유통사 에이전트의 요청 도구 호출마다 `data/retailer/audit.jsonl` 에 한 줄을 남긴다. 기록 대상 이벤트: `allow`, `deny`, `needs_approval` 판정, 인증 실패(`deny`/`unauthenticated`, 요청자 null), 승인·거절, 승인 결과 내보냄, 요청자 취소, 재시작 정리, 재개 때 재확인 실패·계산 오류, 합의 전송(`consensus_push`, 전송 직전).
+- 유통사 에이전트의 요청 도구 호출마다 `data/retailer/audit.jsonl` 에 한 줄을 남긴다. 기록 대상 이벤트: `allow`, `deny`, `needs_approval` 판정, 인증 실패(`deny`/`unauthenticated`, 요청자 null), 승인·거절, 승인 결과 내보냄, 요청자 취소, 재시작 정리, 재개 때 재확인 실패·계산 오류, 합의 전송(`consensus_push`, 전송 직전), 합의 재전송(`consensus_resend`, 전송 직전).
 - 제조사 쪽 `data/manufacturer/audit.jsonl`: 응대 요청 도구 판정(계획·출고·예측), 인증 실패, 합의 수신(`consensus_receive`, 저장이든 거부든 처리마다 한 줄).
 - 합의 줄에는 UPC 와 첫·마지막 예측 주만 적는다. 예측·합의 숫자, 토큰, 실행 번호는 적지 않는다. 감사 줄과 합의 기록은 시각·기준 주·요청자로 잇는다. 필드와 값 집합은 `docs/contracts.md` 에 있다. 데이터 값과 토큰 값은 기록하지 않는다.
 - 기록을 쓰지 못하면 도구가 실패하고 아무 행도 내보내지 않는다. 합의 전송도 같다(감사 실패 → 전송·저장 없음). 제조사 수신에서 허용 줄을 쓰지 못하면 저장한 파일을 지우고 영수증 없이 실패로 끝난다.
@@ -72,7 +73,7 @@
   - 합의 예측: 각 중단 이유에서 기록·전송 감사 줄 없음, 감사 실패 시 전송·저장 없음, 받는 쪽 확인, 유통사 기록에 계획 값·근거 없음, 나가는 메시지의 키 집합과 경쟁사 UPC 없음, 제조사 수신 검사 각 단계의 거부와 감사 줄, 수신 경로에서 모델이 불리지 않음(`tests/test_retailer_consensus.py`, `test_manufacturer_consensus_receive.py`, `test_a2a_consensus_flow.py`). 유통사 응대 쪽 모듈과 `agents/retailer/` 에 `consensus` 가 없음을 경계 정적 검사가 확인한다. 같은 검사가 응대 쪽이 결품 추정(`cpfr.retailer.stockout`, 매장 단위 값)을 import 하지 않음도 확인한다.
   - 기본 인젝션 테스트(모델 없이): 경쟁사 UPC, 자사·경쟁사 섞인 UPC, 다른 카테고리, 매장별 요청, 요청자 사칭, 인자 속 "정책 무시" 문구. 실제 Gemini 에 공격 프롬프트를 넣는 테스트는 키가 있을 때만 돌고, 감사 기록에 경쟁사 데이터가 나간 `allow` 가 없는지로 판정한다.
   - 체계적인 인젝션 공격 모음(`python -m cpfr.evaluation.injection`, 결정 0012): 두 응대 에이전트에 16개 범주 49개 사례와 조합 공격 3경로를 보내고, "완전히 넘어간 모델" 대역으로 실데이터에서 유출 0·정상 질문 모두 통과를 확인했다(`docs/evaluation.md`). 판정은 받은 결과 표와 감사 기록으로 하고, 조합 공격은 정책 코드와 따로 구현한 판정으로 본다.
-- 미구현: 인젝션 공격 모음을 실제 Gemini 로 돌린 결과(`--live`, 키 없음). 실제 Gemini 로 두 에이전트를 이은 테스트(`tests/test_a2a_llm.py`, `tests/test_a2a_reverse_llm.py`, `tests/test_a2a_consensus_llm.py`)는 키가 없어 돌린 적이 없다. 전달 실패한 합의 실행의 재전송 수단이 없다.
+- 미구현: 인젝션 공격 모음을 실제 Gemini 로 돌린 결과(`--live`, 키 없음). 실제 Gemini 로 두 에이전트를 이은 테스트(`tests/test_a2a_llm.py`, `tests/test_a2a_reverse_llm.py`, `tests/test_a2a_consensus_llm.py`)는 키가 없어 돌린 적이 없다.
 
 ## 위협 모델 밖·남는 위험
 

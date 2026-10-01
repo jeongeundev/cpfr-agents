@@ -152,7 +152,15 @@ uv run python -m cpfr.retailer.consensus      # 표준 출력에 결과 JSON. �
 
 - 결과: 유통사 `data/retailer/consensus/<run_id>.json`, 제조사 `data/manufacturer/consensus/<run_id>.json`. 두 파일의 칸 숫자가 같다. 실행마다 새 파일이다.
 - 감사: 유통사 `audit.jsonl` 에 `consensus_push` 한 줄, 제조사 `audit.jsonl` 에 `forecast_weekly`(flagged 칸이 있으면 `promo_plan_weekly` 도)와 `consensus_receive` 한 줄.
-- 출력의 `delivered` 가 false 면 유통사 기록은 남았지만 제조사가 받았다고 확인하지 않은 것이다(서버가 꺼졌거나, 토큰이 틀렸거나, 거부). 다시 보내는 수단은 없고 새로 실행해야 한다.
+- 출력의 `delivered` 가 false 면 유통사 기록은 남았지만 제조사가 받았다고 확인하지 않은 것이다(서버가 꺼졌거나, 토큰이 틀렸거나, 거부, 응답 유실). 같은 환경 변수로 다시 보낼 수 있다:
+
+```bash
+uv run python -m cpfr.retailer.consensus --undelivered        # 전달 안 된 실행 목록(실행 번호·기준 주·만든 시각)
+uv run python -m cpfr.retailer.consensus --resend <run_id>    # 종료 코드 0 전달됨(이미 전달됨 포함), 1 전달 안 됨·거절, 2 설정 오류
+```
+
+  담당자 에이전트에게 "전달 안 된 합의를 보여 줘", "그 실행을 다시 보내 줘"라고 해도 된다(`list_undelivered_consensus`, `resend_consensus`). 에이전트는 직원이 요청할 때만 다시 보낸다.
+- 재전송 결과 `reason`: `ok`(이번에 저장), `already_received`(제조사가 이미 갖고 있었음 — 응답만 잃은 경우)면 전달됨이다. `as_of_changed`·`forecast_changed`(유통사 설정·데이터가 바뀜), `as_of_mismatch`·`forecast_mismatch`(제조사 기준 주·데이터가 바뀜)면 그 실행은 다시 보내도 받아들여지지 않으니 새로 실행한다. `not_confirmed` 는 서버가 꺼졌거나 토큰이 틀린 경우가 많다. 재전송 감사는 유통사 `audit.jsonl` 의 `consensus_resend` 줄이고, 제조사에는 `forecast_weekly`(받는 쪽 확인)와 `consensus_receive` 줄이 남는다.
 - 중단(`aborted`)이면 어느 쪽에도 기록이 없다. `reason` 으로 원인을 본다: `manufacturer_failed`(제조사 모델이 도구를 안 불렀거나 통신 실패), `as_of_mismatch`, `manufacturer_denied`, `recipient_mismatch`(주소·토큰·제조사 이름이 서로 다른 상대를 가리킴), `incomplete_forecast`(어느 쪽이든 최근 13주에 데이터가 없는 상품).
 
 ## 평가 실행(백테스트)

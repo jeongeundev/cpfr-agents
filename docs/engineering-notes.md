@@ -180,7 +180,7 @@
 2. `policy_results` 모양을 바꾸면 제조사 도구 파싱(`cpfr.manufacturer.tools`)과 `docs/contracts.md` 를 함께 바꾼다.
 3. 조직 간 텍스트는 양방향 모두 문장 틀뿐이다. 틀에 새 칸을 넣으면 코드 검사를 거친 값만 넣고, 받는 쪽 응대 지시문의 해석(`all`/`any`)도 함께 바꾼다.
 4. 제조사 요청 종류나 결과 칸을 바꾸면 `cpfr.manufacturer.policy`·`responder`·`server`(카드 스킬) 와 `cpfr.retailer.planner` 의 재검사·걸러냄(`ROW_KEYS`, `HORIZON_DAYS`), `docs/contracts.md` 를 함께 바꾼다.
-5. 합의 메시지나 영수증 모양을 바꾸면 `cpfr.retailer.consensus`(보내는 키, `_delivered`)와 `cpfr.manufacturer.server`(키 집합 검사, 영수증)를 함께 바꾼다. 수신 형식 검사는 모르는 키를 거부하므로 한쪽만 바꾸면 모든 합의가 `invalid_request` 가 된다. 유통사 기록 키는 숫자·선택만 유지한다.
+5. 합의 메시지나 영수증 모양을 바꾸면 `cpfr.retailer.consensus`(보내는 키, `_read_receipt`, `resend` 가 보내는 키)와 `cpfr.manufacturer.server`(키 집합 검사, 영수증)를 함께 바꾼다. 수신 형식 검사는 모르는 키를 거부하므로 한쪽만 바꾸면 모든 합의가 `invalid_request` 가 된다. 유통사 기록 키는 숫자·선택만 유지한다. 전달됨 판정(`_read_receipt` 의 `duplicate_run` = 이미 받음)과 제조사 수신의 중복 판정 위치(형식 바로 뒤)는 짝이다. 중복 판정을 뒤로 옮기면 제조사 기준 주가 바뀐 뒤의 재전송이 "이미 받음" 대신 다른 거부가 된다.
 6. 서버 처리(인증, 요청자 격리, 메시지 거름, 합의 수신)나 제조사 요청 종류를 바꾸면 인젝션 평가(`cpfr.evaluation.injection`)가 서버 응답 모양(JSON-RPC 오류 코드, 서버 문장 상수, `policy_results`·`consensus_receipt`)에 기대므로 함께 확인하고 다시 돌린다.
 7. 확인: `tests/test_evaluation_injection.py`, `tests/test_retailer_server.py`, `tests/test_manufacturer_server.py`, `tests/test_manufacturer_consensus_receive.py`, `tests/test_retailer_consensus.py`, `tests/test_a2a_flow.py`, `tests/test_a2a_reverse_flow.py`, `tests/test_a2a_consensus_flow.py`, 두 경계 검사 통과.
 

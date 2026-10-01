@@ -74,7 +74,7 @@
 | `ts` | UTC ISO 8601 |
 | `requester` | 요청자(직접 실행은 띄울 때 정한 값, 서버는 토큰의 제조사). 인증 실패 줄은 null |
 | `as_of` | `YYYY-MM-DD` 또는 null |
-| `request` | `own_chain_weekly` · `own_segment_weekly` · `own_store_weekly` · `category_weekly` · `consensus_push`(합의 전송, `cpfr.retailer.consensus` 가 씀). 인증 실패 줄은 null |
+| `request` | `own_chain_weekly` · `own_segment_weekly` · `own_store_weekly` · `category_weekly` · `consensus_push`(합의 전송) · `consensus_resend`(합의 재전송, 둘 다 `cpfr.retailer.consensus` 가 씀). 인증 실패 줄은 null |
 | `params` | 도구가 받은 인자 그대로(`upcs, category, start, end` 중 해당하는 것). JSON 으로 못 쓰는 값은 repr 문자열 |
 | `decision`, `reason` | 반환과 같음 |
 | `rows` | 반환 행 수 |
@@ -212,7 +212,7 @@
 
 **합의 수신 경로.** 모델을 부르지 않는다.
 - 새 작업의 메시지 조각이 합의 조각 **하나뿐**이면 수신 검사를 한다. 합의 조각에 텍스트나 다른 조각이 섞였거나, 이미 있는 작업으로 온 메시지에 합의 조각이 있으면 `deny`/`invalid_request` 로 거부한다(영수증 `run_id` null).
-- 수신 검사 순서와 이유 값: 형식 `invalid_request` → 자사 UPC `not_own_product` → 기준 주 `as_of_mismatch` → 칸 집합(자사 상품 × 서버 유효 기준 주 뒤 13주, 중복 없음) `invalid_request` → 제조사 예측 재계산 비교(`math.isclose`, 상대 1e-9) `forecast_mismatch` → 같은 실행 번호 기록 있음 `duplicate_run` → `allow`/`ok`. 형식 조건: 아래 합의 메시지의 키가 모두 있고 다른 키가 없음(모든 층), 실행 번호는 소문자 표준 UUID 문자열, `created_at` 은 UTC 오프셋(`+00:00`)이 붙은 ISO 8601, 날짜 `YYYY-MM-DD`, 숫자는 유한하고 0 이상(bool 은 숫자 아님, `upc`·`units` 는 정수로 떨어지는 double 허용), `params` 두 값은 0 초과 1 이하, `source` ∈ {`average`, `manufacturer`, `retailer`}, `flagged` bool.
+- 수신 검사 순서와 이유 값: 형식 `invalid_request` → 같은 실행 번호 기록 있음(`consensus/<run_id>.json` 존재) `duplicate_run` → 자사 UPC `not_own_product` → 기준 주 `as_of_mismatch` → 칸 집합(자사 상품 × 서버 유효 기준 주 뒤 13주, 중복 없음) `invalid_request` → 제조사 예측 재계산 비교(`math.isclose`, 상대 1e-9) `forecast_mismatch` → `allow`/`ok`(저장 때 배타적 생성이 경쟁하면 `duplicate_run`). 형식 조건: 아래 합의 메시지의 키가 모두 있고 다른 키가 없음(모든 층), 실행 번호는 소문자 표준 UUID 문자열, `created_at` 은 UTC 오프셋(`+00:00`)이 붙은 ISO 8601, 날짜 `YYYY-MM-DD`, 숫자는 유한하고 0 이상(bool 은 숫자 아님, `upc`·`units` 는 정수로 떨어지는 double 허용), `params` 두 값은 0 초과 1 이하, `source` ∈ {`average`, `manufacturer`, `retailer`}, `flagged` bool.
 - 응답: 저장했으면 작업 완료, 거부면 실패. 두 경우 모두 artifact `consensus_receipt` 하나에 데이터 조각 하나 `{"run_id": "문자열 | null", "decision": "allow | deny", "reason": "..."}`. `run_id` 는 메시지의 실행 번호가 표준 UUID 로 읽히면 그 값, 아니면 null. 이 경로의 응답에는 `policy_results` 가 없다. 서버 문장은 고정 영어 문장이다.
 - 저장소를 읽을 수 없거나 감사 기록을 쓰지 못하는 등 예상 밖 오류면 영수증 없이 실패로 끝난다(허용을 보고하지 않는다).
 - 저장: `data_dir/manufacturer/consensus/<run_id>.json` = 받은 메시지(정수 칸은 int 로 되돌림) + `received_at`(UTC ISO 8601). 배타적 생성이라 덮어쓰지 않는다. `consensus/` 가 없으면 만들고, `manufacturer/` 가 없으면 만들지 않고 실패한다. 파일을 쓴 뒤 허용 감사 줄을 쓰고, 그 줄을 못 쓰면 파일을 지운다.
@@ -227,6 +227,8 @@
 | `chain_weekly_sales(upcs, start, end)` | `upcs` 필수, 날짜 선택 | `{"error": str | null, "rows": [{upc, week_end_date, units, spend}]}`. 전 브랜드, 유효 기준 주 이하. `upcs` 가 비었거나 날짜 형식이 틀리면 조회 없이 `error` |
 | `ask_manufacturer(request, upcs, start, end)` | `request` 필수(`promo_plan_weekly`·`shipments_weekly`·`forecast_weekly`), `upcs` 생략·빈 목록 = 그 제조사 상품 전체 | 아래 반환 |
 | `run_consensus()` | 없음 | 합의 한 번 실행(계산 → 질문 → 규칙 → 감사 → 전송 → 저장). 아래 합의 예측 반환 |
+| `list_undelivered_consensus()` | 없음 | 아래 전달 안 된 실행 목록 반환 |
+| `resend_consensus(run_id)` | `run_id` 필수(문자열이 아니면 조회 없이 `refused`/`not_found`) | 아래 재전송 반환. 지시문: 직원이 요청할 때만 부른다 |
 
 - `ask_manufacturer` 검사: 요청 코드, 정수 UPC 가 모두 `manufacturer == manufacturer_name` 인 상품(경쟁사 UPC 는 보내지 않음), 날짜 형식·7일 간격 주 종료일·`start ≤ end`. 미래 날짜 허용. 어기면 아무것도 보내지 않고 `invalid`.
 - 보내는 문장은 `planner.REQUEST_TEMPLATE` 뿐이다(`upcs` 는 오름차순 정수 또는 `all`, 날짜는 `YYYY-MM-DD` 또는 `any`). 제조사 응대 지시문이 `all`/`any` 를 인자 생략으로 읽도록 짝을 맞춰 두었다.
@@ -259,9 +261,20 @@
  "retailer_evidence": [{"upc": 0, "baseline_units": 0.0, "weeks": [{"week_end_date": "YYYY-MM-DD", "units": 0}]}]}
 ```
 
-- 전달됨(`delivered = true`)은 작업 완료 + `consensus_receipt` artifact 정확히 하나 + 그 안 데이터 조각 정확히 하나 + `run_id` 일치 + `allow`/`ok` 일 때뿐이다. 그 밖(통신 오류, 401, 실패 작업, 거부, 영수증 없음·여럿)은 `false`.
+- 전달됨(`delivered = true`)은 `consensus_receipt` artifact 정확히 하나 + 그 안 데이터 조각 정확히 하나 + `run_id` 일치이면서, 작업 완료 + `allow`/`ok` 이거나 작업 실패 + `deny`/`duplicate_run` 일 때뿐이다. 그 밖(통신 오류, 401, 그 밖의 거부, 영수증 없음·여럿)은 `false`. 판정 함수는 `consensus._read_receipt(task, run_id) -> (delivered, reason)` 하나이고 `run` 과 `resend` 가 함께 쓴다.
 
-**유통사 기록 — `data_dir/retailer/consensus/<run_id>.json`.** 키는 정확히 `run_id, as_of, created_at, manufacturer, params, delivered, cells`(칸은 반환과 같은 8개 키). 실행마다 새 파일(배타적 생성). `consensus/` 가 없으면 만들고, `retailer/` 가 없으면 만들지 않고 실패한다. 이 파일을 쓰는 것은 `cpfr.retailer.consensus` 뿐이다.
+**유통사 기록 — `data_dir/retailer/consensus/<run_id>.json`.** 키는 정확히 `run_id, as_of, created_at, manufacturer, params, delivered, cells`(칸은 반환과 같은 8개 키). 실행마다 새 파일(배타적 생성). `consensus/` 가 없으면 만들고, `retailer/` 가 없으면 만들지 않고 실패한다. 이 파일을 쓰고 바꾸는 것은 `cpfr.retailer.consensus` 뿐이다. 만든 뒤 바뀌는 것은 재전송이 전달됐을 때 `delivered` false → true 뿐이다(같은 폴더 임시 파일 `.*.tmp` → `os.replace`, 키 순서·들여쓰기 같음). 삭제·칸 변경·true → false 는 없다.
+
+**재전송 — `resend(*, data_dir, manufacturer_name, own_upcs, configured, effective, run_id, ask, push) -> 반환`.** 검사 순서와 동작은 `docs/business-rules.md` "재전송". 감사 줄은 `request = consensus_resend`(상수 `RESEND_AUDIT_REQUEST`), 나머지 필드는 `consensus_push` 줄과 같은 모양. 반환 키는 정확히 `run_id, status, reason, delivered`:
+
+```json
+{"run_id": "받은 값(문자열이 아니면 null)", "status": "sent | refused", "reason": "...", "delivered": "true | false | null"}
+```
+
+- `refused`(보내지 않음, 감사 줄·기록 변화 없음): `reason` ∈ {`not_found`, `manufacturer_mismatch`, `already_delivered`, `as_of_changed`, `forecast_changed`, `manufacturer_failed`, `manufacturer_denied`, `recipient_mismatch`}. `delivered` 는 `not_found` 면 null, `already_delivered` 면 true, 그 밖은 false.
+- `sent`: 전달됨이면 `delivered = true`, `reason` ∈ {`ok`, `already_received`}. 전달 안 됨이면 `delivered = false`, `reason` 은 영수증 거부 이유가 상수 `DENY_REASONS` = {`invalid_request`, `not_own_product`, `as_of_mismatch`, `forecast_mismatch`} 이고 영수증 모양(하나, 데이터 조각 하나, `run_id` 일치, `deny`)이 맞으면 그 값, 그 밖(통신 오류, 401, 영수증 없음·여럿·모양 다름, 모르는 이유)은 `not_confirmed`.
+
+**전달 안 된 실행 목록 — `list_undelivered(data_dir, manufacturer_name) -> {"runs": [{"run_id", "as_of", "created_at"}]}`.** `manufacturer` 가 그 이름이고 `delivered` 가 false 인 기록만, `created_at` 오름차순(같으면 `run_id`). 칸·숫자 없음. `consensus/` 가 없으면 빈 목록.
 
 ## 평가 함수 (평가자 전용)
 
@@ -346,6 +359,10 @@
 | `adk run agents/manufacturer` / `adk web agents` | `CPFR_RETAILER_URL`, `CPFR_RETAILER_TOKEN`(필수), `CPFR_AS_OF`, `CPFR_DATA_DIR`, `CPFR_MODEL`, Gemini 키 | 제조사 담당자 에이전트와 대화 | 필수 값이 없으면 에이전트 로드 실패 |
 | `python -m cpfr.manufacturer.server` | `CPFR_DATA_DIR`, `CPFR_AS_OF`, `CPFR_MODEL`, `CPFR_PARTNER_TOKENS`(기본 `data/manufacturer/partners.json`), `CPFR_HOST`(기본 `localhost`), `CPFR_PORT`(기본 `8002`), Gemini 키 | 제조사 A2A 서버 | 토큰 파일이 없거나, 비었거나, 형식이 틀렸거나, 항목이 둘 이상이면 종료 코드 2 |
 | `python -m cpfr.retailer.consensus` | `CPFR_MANUFACTURER_URL`, `CPFR_MANUFACTURER_TOKEN`, `CPFR_MANUFACTURER_NAME`(필수), `CPFR_AS_OF`, `CPFR_DATA_DIR`. Gemini 키 불필요(제조사 서버 쪽 응대 모델에는 필요) | 표준 출력에 합의 반환 JSON | `completed` 면 0(전달 실패여도), `aborted` 면 1, 설정 오류(필수 환경 변수 누락, 유통사 `products` 에 없는 제조사 이름, 유통사 DB 없음)는 2(표준 오류에 한 줄) |
+| `python -m cpfr.retailer.consensus --resend <run_id>` | 위와 같음 | 표준 출력에 재전송 반환 JSON | 끝난 뒤 `delivered` 가 true(`already_delivered` 포함)면 0, 아니면 1(보냈지만 전달 안 됨, 거절), 설정 오류 2. 합의 실행 명령과 달리 0 은 "전달됨"이다 |
+| `python -m cpfr.retailer.consensus --undelivered` | 위와 같음 | 표준 출력에 목록 JSON | 0, 설정 오류 2 |
+
+- `--resend` 와 `--undelivered` 를 함께 주거나, `--resend` 에 값이 없거나, 모르는 인자(`--resend=<id>` 꼴 포함)는 환경 변수보다 먼저 검사해 설정 오류 2(표준 오류에 한 줄)다.
 | `python -m cpfr.evaluation.backtest [DATA_DIR]` | `DATA_DIR/raw/transactions.parquet`, `DATA_DIR/retailer/retailer.duckdb`, `DATA_DIR/manufacturer/{products,shipments,promo_plan}.parquet`. 환경 변수·Gemini 키 불필요 | `DATA_DIR/evaluation/backtest/{cells.csv,summary.json}`, 표준 출력에 summary JSON | 채점 시점이 하나 이상이면 0, 모두 중단이거나 시점이 없으면 1(파일은 씀), 입력 파일이 없으면 2(표준 오류에 `missing input: <경로>`) |
 | `python -m cpfr.evaluation.tune [DATA_DIR]` | backtest 와 같음 | `DATA_DIR/evaluation/tune/summary.json`(키 정확히 `created_at`, `manufacturer`, `dev_end`, `origins`(앞 구간 시점만), `candidates`(`CANDIDATES` 순 20개, 원소 키 `lift_base, post_promo, level_weight, scored_origins, aborted_origins, cells, overall, by_source`), `by_method`, `chosen`), 표준 출력에 같은 JSON. 후보마다 제조사 `LIFT_BASE`·`POST_PROMO`·`LEVEL_WEIGHT` 와 유통사 `LEVEL_WEIGHT`(= 후보의 `level_weight`)를 실행 중에만 바꿔 끼우고 예외가 나도 되돌린다. `BASELINE_WEEKS` 는 바꾸지 않는다. 뒤 구간 시점은 실행하지 않는다 | 두 조직 모두 고르면 0, 어느 쪽이든 null 이면 1(파일은 씀), 입력 파일이 없으면 2 |
 | `python -m cpfr.evaluation.lift [DATA_DIR]` | `DATA_DIR/raw/{transactions,products,stores}.parquet` 만. 조직 저장소·환경 변수·Gemini 키 불필요 | `DATA_DIR/evaluation/lift/{events.csv,summary.json}`, 표준 출력에 summary JSON | 어느 배수에서든 유통사나 제조사 채점 0이면 1(파일은 씀), 입력 파일이 없으면 2(없는 경로마다 표준 오류 한 줄), 사건 처리 중 예외는 명령 중단 |

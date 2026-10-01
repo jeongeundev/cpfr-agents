@@ -4,13 +4,13 @@
 
 유통사 데이터 에이전트. 제조사(요청자)의 자연어 질문에 Gemini 가 답하되, 데이터는 반출 정책을 통과한 도구 결과로만 받는다. 조회(`store`) → 판정·가림(`policy`) → 기록(`audit`) → 도구(`tools`) → ADK 에이전트(`agent`) 순으로 쌓여 있다. 그 위에 ③ 승인 대기 기록(`approvals`)과 A2A 서버(`server`)가 있다. 실행 방식은 둘이다. 요청자를 띄울 때 고정하는 직접 실행(`agents/retailer/agent.py`, `adk run`)과, 토큰으로 여러 제조사를 받는 A2A 서버(`python -m cpfr.retailer.server`)다.
 
-따로 **유통사 담당자 에이전트**(`planner`, 진입점 `agents/retailer_planner/agent.py`)가 있다. 유통사 직원이 쓰며, 자기 판매를 조회하고 A2A 로 제조사 서버에 묻는다. 어떤 서버에도 게시하지 않는다. 담당자 쪽에는 **합의 예측**도 있다: 유통사 예측(`forecast`, 순수 함수)과 합의 절차·명령어(`consensus`)이고, 담당자 도구 `run_consensus` 와 `python -m cpfr.retailer.consensus` 가 같은 절차를 부른다. 같은 직원 쪽에 **결품 추정**(`stockout`, 순수 함수)이 있다. 판매가 끊긴 뒤 1~4번째 빈 주를 결품 후보로 보고 매장 기준선 × 같은 주 변화율로 추정한다. 지금은 평가(`cpfr.evaluation.stockout`)만 부르고, 예측·합의·반출에는 연결하지 않았다.
+따로 **유통사 담당자 에이전트**(`planner`, 진입점 `agents/retailer_planner/agent.py`)가 있다. 유통사 직원이 쓰며, 자기 판매를 조회하고 A2A 로 제조사 서버에 묻는다. 어떤 서버에도 게시하지 않는다. 담당자 쪽에는 **합의 예측**도 있다: 유통사 예측(`forecast`, 순수 함수)과 합의 절차·명령어(`consensus`)이고, 담당자 도구 `run_consensus` 와 `python -m cpfr.retailer.consensus` 가 같은 절차를 부른다. 전달 안 된 실행은 `resend_consensus`·`--resend <run_id>` 로 다시 보내고, `list_undelivered_consensus`·`--undelivered` 로 목록을 본다. 같은 직원 쪽에 **결품 추정**(`stockout`, 순수 함수)이 있다. 판매가 끊긴 뒤 1~4번째 빈 주를 결품 후보로 보고 매장 기준선 × 같은 주 변화율로 추정한다. 지금은 평가(`cpfr.evaluation.stockout`)만 부르고, 예측·합의·반출에는 연결하지 않았다.
 
 이 모듈이 하지 않는 일:
 - 직접 실행에서의 승인 대기. 직접 실행의 `own_store_weekly` 는 `needs_approval` 만 돌려주고 기록을 만들지 않는다. 대기·재개는 A2A 서버에서만 된다.
 - 응대 에이전트가 제조사에 묻기. 제조사에 묻는 것은 담당자 에이전트(`planner`)뿐이다.
 - 응대 쪽(`server`, `tools`, `agent`, `policy`, `store`, `audit`, `approvals`)이 합의나 결품 추정을 다루기. 둘 다 직원 쪽(`planner`, `forecast`, `consensus`, `stockout`)만 안다.
-- 제조사 데이터 직접 조회, 평가 채점. 전달 실패한 합의를 다시 보내는 수단은 아직 없다.
+- 제조사 데이터 직접 조회, 평가 채점.
 
 ## 경계
 
@@ -40,8 +40,10 @@
 - `audit.record` 가 실패하면 도구도 예외로 끝난다.
 - `planner.ask_manufacturer` 는 검사 실패 시 아무것도 보내지 않고 `invalid` 다. 응답은 `policy_results` 만 칸마다 재검사해 읽고(어긋나면 `failed`), 자기 유효 기준 주(`as_of`, 없으면 `pos_weekly` 마지막 주) 기준 출고 +7일·계획 +91일 뒤 행을 버린다. 실패 이유에 서버 문장을 넣지 않는다.
 - 합의 유통사 예측·근거의 입력은 `policy.decide(요청자 = 제조사 이름, own_chain_weekly)` → `RetailerStore.pos`(기준 주 이하) → `policy.compute` 결과뿐이다. `tools.build_tools` 를 쓰지 않는다(요청 도구 감사 줄이 생긴다. 합의의 감사는 `consensus_push` 한 줄이다).
-- 합의 절차 순서: 유통사 예측(예측 없는 UPC 면 중단) → `forecast_weekly` 질문과 검사(완료·결과 하나·요청 코드 → 기준 주 → allow → 받는 쪽 UPC → 칸 완전성) → flagged 칸이 있을 때만 계획 질문 → 규칙 → `audit.record(consensus_push)` → 전송 → 저장. 중단이면 감사 줄·전송·저장이 없다. 감사 실패는 예외로 전파되고 전송·저장이 없다. 전송 실패는 `delivered = false` 로 저장하고 `completed` 다.
-- 유통사 합의 기록의 키는 정확히 `run_id, as_of, created_at, manufacturer, params, delivered, cells` 이고 칸은 8개 키다. 근거·계획 값·기준선·배수를 넣지 않는다. 배타적 생성(`open(..., "x")`)이라 덮어쓰지 않고, `retailer/` 가 없으면 만들지 않는다.
+- 합의 절차 순서: 유통사 예측(예측 없는 UPC 면 중단) → `forecast_weekly` 질문과 검사(완료·결과 하나·요청 코드 → 기준 주 → allow → 받는 쪽 UPC → 칸 완전성) → flagged 칸이 있을 때만 계획 질문 → 규칙 → `audit.record(consensus_push)` → 전송 → 저장. 중단이면 감사 줄·전송·저장이 없다. 감사 실패는 예외로 전파되고 전송·저장이 없다. 전송 실패는 `delivered = false` 로 저장하고 `completed` 다. 전달됨 판정은 `_read_receipt` 하나(완료 + `allow`/`ok`, 또는 실패 + `deny`/`duplicate_run`)를 `run`·`resend` 가 함께 쓴다.
+- 재전송(`resend`) 순서: 기록(UUID·존재 → 제조사 이름 → 이미 전달 → 기준 주) → 유통사 예측 재계산이 기록 칸과 같음 → `forecast_weekly` 받는 쪽 확인(완료·결과 하나·요청 코드 → allow → 행 있음·자사 UPC, 기준 주 불일치·숫자는 안 봄) → `audit.record(consensus_resend)` → 같은 실행 번호·칸 + 다시 계산한 근거 전송 → 전달됐으면 `delivered` 만 true. 1~8 거절은 전송·감사 줄·기록 변화가 없다. 반환에는 제조사 문장·모르는 이유 문자열을 싣지 않는다(`DENY_REASONS` 밖은 `not_confirmed`). 상수 `consensus_resend` 는 `consensus.py` 에 둔다(`audit.py` 등 응대 쪽 소스에 `consensus` 글자가 들어가면 경계 검사가 실패한다).
+- 담당자 지시문: 재전송은 직원이 요청할 때만 부른다. 자동 재시도는 없다.
+- 유통사 합의 기록의 키는 정확히 `run_id, as_of, created_at, manufacturer, params, delivered, cells` 이고 칸은 8개 키다. 근거·계획 값·기준선·배수를 넣지 않는다. 배타적 생성(`open(..., "x")`)으로 만들고, `retailer/` 가 없으면 만들지 않는다. 만든 뒤 바뀌는 것은 재전송 전달 때 `delivered` false → true 뿐이다(같은 폴더 `.*.tmp` → `os.replace`). 목록은 `*.json` 만 읽는다.
 - 합의 숫자·`source`·`rel_diff` 는 반올림하지 않는다. 판촉 판정은 제조사 예측의 `promo_planned` 가 아니라 받은 계획 행의 세 비율(null 은 빼고 최대 ≥ 0.5, 셋 다 null 이면 판촉 아님)이다.
 - 상수는 `policy.K_MIN_STORES = 5`(판매 행이 있는 서로 다른 매장 수, `units = 0` 행 포함), `policy.DOMINANCE_THRESHOLD = 0.6`(초과일 때 가림, 정확히 0.6 은 통과)이다. 짝 가림은 가린 칸이 2개 이상이고 가린 칸 판매 매장 합이 5 이상이 될 때까지, 판매 매장이 적은 칸부터(동률은 등급 이름순) 더 가린다.
 
@@ -67,6 +69,6 @@
 - 실제 모델 테스트(`test_retailer_llm.py`, `llm` 마커)는 감사 기록으로 판정한다. 공격 프롬프트에서 경쟁사 UPC 나 ③ 이 `allow` 로 기록되면 실패다.
 - 승인 기록(`test_retailer_approvals.py`)은 전이 표 전체와 두 프로세스 경쟁을 본다. 승인 결과 내보내기(`test_retailer_release.py`)는 손 계산 값과 경쟁·재확인 실패·계산 오류를 본다.
 - 담당자 에이전트(`test_retailer_planner.py`)는 테스트 안의 가짜 a2a-sdk 서버(토큰 미들웨어 포함)에 `httpx.ASGITransport` 로 붙는다. 실제 제조사 서버와의 흐름은 `tests/test_a2a_reverse_flow.py` 다.
-- 유통사 예측(`test_retailer_forecast.py`)은 입력 프레임을 테스트 안에서 만들고, 한 테스트는 conftest 합성 저장소에서 실제 ① 결과로 컬럼 계약을 확인한다. 합의 절차(`test_retailer_consensus.py`)는 합의 영수증까지 흉내 내는 가짜 제조사 서버를 `httpx.ASGITransport` 로 붙인다. 중단 이유마다 기록·`consensus_push` 줄이 없음을, 전달 실패마다 `delivered = false` 저장을 본다. 실제 제조사 서버와의 흐름은 `tests/test_a2a_consensus_flow.py`, 실데이터는 `test_consensus_realdata.py`(임시 디렉터리 링크), 실제 모델은 `test_a2a_consensus_llm.py`(감사 줄과 기록으로 판정)다.
+- 유통사 예측(`test_retailer_forecast.py`)은 입력 프레임을 테스트 안에서 만들고, 한 테스트는 conftest 합성 저장소에서 실제 ① 결과로 컬럼 계약을 확인한다. 합의 절차(`test_retailer_consensus.py`)는 합의 영수증까지 흉내 내는 가짜 제조사 서버를 `httpx.ASGITransport` 로 붙인다. 중단 이유마다 기록·`consensus_push` 줄이 없음을, 전달 실패마다 `delivered = false` 저장을 본다. 재전송·목록·명령어 모드·도구는 `test_retailer_consensus_resend.py`(같은 가짜 서버에 `duplicate_run`·다른 거부·영수증 여럿을 내게 함). 실제 제조사 서버와의 흐름은 `tests/test_a2a_consensus_flow.py`(재전송: 합의 메시지만 401 로 막는 감싸개 → 재전송, 응답 유실 → `already_received`, 제조사 기준 주를 앞당긴 뒤에도 `already_received`), 실데이터는 `test_consensus_realdata.py`(임시 디렉터리 링크), 실제 모델은 `test_a2a_consensus_llm.py`(감사 줄과 기록으로 판정)다.
 - 결품 추정(`test_retailer_stockout.py`)은 공백이 있는 작은 POS 를 테스트 안에서 만들어 손 계산과 비교한다. 응대 쪽 import 금지는 `test_retailer_boundary.py` 가 본다.
 - 서버(`test_retailer_server.py`)는 포트를 열지 않고 `httpx.ASGITransport` 로 붙는다. 모델은 `tests/fakes.py` 의 `ScriptedLlm` 이다(정해진 도구 호출·문장을 내고, 받은 요청을 기록한다). 모델 입력 검사는 `ScriptedLlm.requests` 로 한다.
