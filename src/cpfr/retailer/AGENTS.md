@@ -27,7 +27,7 @@
 
 ## 불변식
 
-- 예측 상수 `BASELINE_WEEKS`(13)와 `LEVEL_WEIGHT`(지금 0.5, 결정 0013)는 `forecast` 본문에서 호출 때 모듈 전역으로 읽는다. 기본 인자로 묶거나 다른 모듈에서 `from ... import` 로 복사해 쓰지 않는다. 평가의 `tune` 이 실행 중에만 `LEVEL_WEIGHT` 를 바꿔 끼워 후보를 비교한다(engineering-notes "예측 상수는 호출 때 모듈 전역에서 읽어야 한다"). 예측 숫자를 박아 둔 테스트는 가정한 상수를 monkeypatch 로 명시한다.
+- 예측 상수 `BASELINE_WEEKS`(13)와 `LEVEL_WEIGHT`(지금 0.5, 결정 0013)는 `forecast` 본문에서 호출 때 모듈 전역으로 읽는다. 기본 인자로 묶거나 다른 모듈에서 `from ... import` 로 복사해 쓰지 않는다. 결정 0013 의 평가 `tune` 이 실행 중에만 `LEVEL_WEIGHT` 를 바꿔 끼워 후보를 비교했다. 지금 `tune`(결정 0015)은 유통사 상수를 바꾸지 않지만, 다음 조정을 위해 이 규칙을 지킨다(engineering-notes "예측 상수는 호출 때 모듈 전역에서 읽어야 한다"). 예측 숫자를 박아 둔 테스트는 가정한 상수를 monkeypatch 로 명시한다.
 - 유통사 예측은 계획을 입력으로 받지 않고 판촉 직후 보정이 없다. 수준 주의 앞 주 판촉 판정은 입력 ① 행(창 밖 포함)으로만 하고, 행이 없으면 판촉 아님이다. 근거 `weeks` 는 중앙값에 쓴 주 ∪ 섞은 수준 주이고 모두 ① 을 통과한 행이다. `LEVEL_WEIGHT` 는 합의 메시지에 싣지 않는다.
 - `policy.decide` 는 POS 없이 판정한다. `deny`·`needs_approval` 이면 `tools` 는 `RetailerStore.pos` 를 부르지 않는다.
 - `policy.compute` 는 `allow` 가 아닌 요청에 대해 `ValueError` 를 낸다(이중 안전장치).

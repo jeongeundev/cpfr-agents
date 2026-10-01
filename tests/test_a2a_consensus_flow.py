@@ -115,6 +115,7 @@ def manufacturer_current_model(monkeypatch):
     monkeypatch.setattr(m_forecast, "LIFT_BASE", "current")
     monkeypatch.setattr(m_forecast, "POST_PROMO", False)
     monkeypatch.setattr(m_forecast, "LEVEL_WEIGHT", 0.0)
+    monkeypatch.setattr(m_forecast, "LIFT_KINDS", "two")
 
 
 def manufacturer_expected(base, promo):
@@ -275,6 +276,33 @@ def test_consensus_end_to_end(mixed_dir):
     # Three messages went out (two questions, one consensus), none naming a competitor UPC.
     assert len(sent) == 3
     assert _sent_upcs(sent) == set(OWN)
+
+
+@pytest.mark.parametrize(("lift_kinds", "expected"), [("two", 720.0), ("four", 480.0), ("four_pooled", 480.0)])
+def test_responder_and_receive_check_agree_under_lift_kinds(mixed_dir, monkeypatch, lift_kinds, expected):
+    # 1001 gets a past display week at 4 x base besides the feature week at 2 x base. Its planned feature
+    # week FUTURE[1] then has lift 3 (strong median) with "two" and 2 (its own feature weeks) otherwise.
+    display_week = pd.Timestamp(WINDOW[3])
+    path = mixed_dir / "manufacturer" / "shipments.parquet"
+    ships = pd.read_parquet(path)
+    hit = (ships.upc == 1001) & (ships.week_end_date == display_week + WEEK)
+    ships.loc[hit, ["cases", "units"]] = [4 * MIXED_BASE[1001] // 12, 4 * MIXED_BASE[1001]]
+    ships.to_parquet(path)
+    path = mixed_dir / "manufacturer" / "promo_plan.parquet"
+    plan = pd.read_parquet(path)
+    hit = (plan.upc == 1001) & (plan.week_end_date == display_week)
+    plan.loc[hit, ["display_share", "avg_discount"]] = [0.7, 0.2]
+    plan.to_parquet(path)
+    monkeypatch.setattr(m_forecast, "LIFT_KINDS", lift_kinds)
+
+    out = run_consensus(mixed_dir, ScriptedLlm(script=[answer_template, "forecast sent", answer_template, "plan sent"]))
+    # The receive check recomputes the same function, so the responder's values are accepted.
+    assert (out["status"], out["reason"], out["delivered"]) == ("completed", "ok", True)
+    cells = {(c["upc"], c["week_end_date"]): c for c in out["cells"]}
+    assert cells[(1001, FUTURE[1])]["manufacturer_forecast"] == expected
+    assert _lines(m_audit.audit_path(mixed_dir))[-1]["reason"] == "ok"
+    [m_path] = _saved(mixed_dir / "manufacturer" / "consensus")
+    assert json.loads(m_path.read_text())["cells"] == out["cells"]
 
 
 def test_no_flagged_cells_skips_the_plan_question(quiet_dir):

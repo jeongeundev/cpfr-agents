@@ -5,7 +5,7 @@ import datetime as dt
 import pandas as pd
 import pytest
 
-from cpfr.evaluation.tune import CANDIDATES
+from cpfr.evaluation import tune
 from cpfr.manufacturer import forecast as fc
 from cpfr.manufacturer.forecast import (
     BASELINE_WEEKS,
@@ -20,6 +20,7 @@ WEEK = dt.timedelta(days=7)
 COLUMNS = ["upc", "week_end_date", "forecast_units", "baseline_units", "lift", "promo_planned"]
 FUTURE = [AS_OF + k * WEEK for k in range(1, 14)]
 MODULE_SWITCHES = (fc.LIFT_BASE, fc.POST_PROMO, fc.LEVEL_WEIGHT)  # read before any test pins them
+MODULE_LIFT_KINDS = fc.LIFT_KINDS
 
 
 def window_weeks():
@@ -56,6 +57,7 @@ def pin(monkeypatch, lift_base="current", post_promo=False, level_weight=0.0):
 def current_model(monkeypatch):
     """Hand-computed numbers below assume the 0009 model unless a test switches a constant itself."""
     pin(monkeypatch)
+    monkeypatch.setattr(fc, "LIFT_KINDS", "two")
 
 
 def one(frame, week):
@@ -67,7 +69,8 @@ def test_constants():
     assert PROMO_THRESHOLD == 0.5
     assert WINDOW_WEEKS == 13 and HORIZON_WEEKS == 13
     assert BASELINE_WEEKS == 13  # fixed; chosen on the dev origins in decision 0009
-    assert MODULE_SWITCHES in CANDIDATES  # the switches hold a point of the tune grid
+    assert MODULE_SWITCHES == ("per_week", False, 0.25)  # fixed; chosen on the dev origins in decision 0013
+    assert MODULE_LIFT_KINDS in tune.CANDIDATES  # a candidate of the tune command
 
 
 def test_switch_constants_are_in_range():
@@ -537,3 +540,152 @@ def test_all_switches_ignore_shipments_after_as_of_plus_7(monkeypatch):
     got = forecast(pd.concat([s, later], ignore_index=True), p, [1001, 1002, 1003], AS_OF)
     pd.testing.assert_frame_equal(got, forecast(s, p, [1001, 1002, 1003], AS_OF))
     assert_product(got)
+
+
+# --- LIFT_KINDS: promotion sub-kinds (both, display, feature, price) --------------------------------
+
+MODES = ("two", "four", "four_pooled")
+
+
+def run_mode(monkeypatch, mode, s, p, upcs=(1001,)):
+    monkeypatch.setattr(fc, "LIFT_KINDS", mode)
+    got = forecast(s, p, list(upcs), AS_OF)
+    assert_product_rule(got)
+    return got
+
+
+def lifts_at(frame, weeks, upc=1001):
+    own = frame[frame.upc == upc]
+    return [one(own, w)["lift"] for w in weeks]
+
+
+def sub_kind_history():
+    """Plain 10 (baseline 10); one week each of feature 2, display 3, both 4 and price 1.5 (ratios)."""
+    proxies = {ago(k): 10 for k in range(13)} | {ago(2): 20, ago(4): 30, ago(6): 40, ago(8): 15}
+    shares = {ago(2): (1.0, 0, 0), ago(4): (0, 1.0, 0), ago(6): (1.0, 1.0, 0), ago(8): (0, 0, 1.0)}
+    return proxies, shares
+
+
+def test_sub_kind_boundaries_and_single_week_kinds(monkeypatch):
+    proxies, shares = sub_kind_history()
+    future = [
+        (0.5, 0.0, 0.0),  # feature exactly at the threshold -> feature
+        (0.0, 0.5, 0.0),  # display exactly at the threshold -> display
+        (0.5, 0.5, 0.0),  # both exactly at the threshold -> both
+        (0.6, 0.49, 0.9),  # display just below -> feature despite a larger tpr
+        (0.49, 0.6, 0.0),  # feature just below -> display
+        (0.49, 0.49, 0.5),  # tpr only -> price
+        (0.49, 0.49, 0.49),  # nothing -> not a promotion
+    ]
+    p = plan(shares | dict(zip(FUTURE, future)))
+    weeks = FUTURE[:7]
+    two = run_mode(monkeypatch, "two", ships(proxies), p)
+    assert lifts_at(two, weeks) == [3.0, 3.0, 3.0, 3.0, 3.0, 1.5, 1.0]  # strong = median(2, 3, 4)
+    for mode in ("four", "four_pooled"):
+        got = run_mode(monkeypatch, mode, ships(proxies), p)
+        assert lifts_at(got, weeks) == [2.0, 3.0, 4.0, 2.0, 3.0, 1.5, 1.0]
+        assert (got.forecast_units == got.baseline_units * got.lift).all()
+        pd.testing.assert_series_equal(got.baseline_units, two.baseline_units)
+        pd.testing.assert_series_equal(got.promo_planned, two.promo_planned)
+    assert two.promo_planned.tolist() == [True] * 6 + [False] * 7
+
+
+def test_four_falls_back_kind_then_strong_then_all_then_one(monkeypatch):
+    week = {"feature": (1.0, 0, 0), "display": (0, 1.0, 0), "both": (1.0, 1.0, 0), "price": (0, 0, 1.0)}
+    future = dict(zip(FUTURE, [week["feature"], week["display"], week["both"], week["price"]]))
+    weeks = FUTURE[:4]
+    # feature 2 and display 4 (strong 3), price 1.5 and 2.5 (all promoted weeks: 2.25).
+    proxies = {ago(k): 10 for k in range(13)} | {ago(2): 20, ago(4): 40, ago(6): 15, ago(8): 25}
+    shares = {ago(2): week["feature"], ago(4): week["display"], ago(6): week["price"], ago(8): week["price"]}
+    got = run_mode(monkeypatch, "four", ships(proxies), plan(shares | future))
+    assert lifts_at(got, weeks) == [2.0, 4.0, 3.0, 2.0]  # both -> strong combined
+    two = run_mode(monkeypatch, "two", ships(proxies), plan(shares | future))
+    assert lifts_at(two, weeks) == [3.0, 3.0, 3.0, 2.0]
+    # Price-only history: a strong kind has no strong week -> every promoted week (median 2).
+    price_only = {ago(k): 10 for k in range(13)} | {ago(6): 15, ago(8): 25}
+    price_shares = {ago(6): week["price"], ago(8): week["price"]}
+    got = run_mode(monkeypatch, "four", ships(price_only), plan(price_shares | future))
+    assert lifts_at(got, weeks) == [2.0, 2.0, 2.0, 2.0]
+    # Strong-only history: feature 2, display 4 and 9. both -> strong median(2, 4, 9) = 4; price skips
+    # the strong step to every promoted week, which is the same set here (4).
+    strong_only = {ago(k): 10 for k in range(13)} | {ago(2): 20, ago(4): 40, ago(6): 90}
+    strong_shares = {ago(2): week["feature"], ago(4): week["display"], ago(6): week["display"]}
+    got = run_mode(monkeypatch, "four", ships(strong_only), plan(strong_shares | future))
+    assert lifts_at(got, weeks) == [2.0, 6.5, 4.0, 4.0]
+    # No promotion history -> 1; a zero current baseline (LIFT_BASE current) skips every ratio -> 1.
+    got = run_mode(monkeypatch, "four", ships({ago(k): 10 for k in range(13)}), plan(future))
+    assert lifts_at(got, weeks) == [1.0] * 4
+    zero = {ago(k): 0 for k in range(13)} | {ago(2): 20, ago(6): 15}
+    got = run_mode(monkeypatch, "four", ships(zero), plan({ago(2): week["feature"], ago(6): week["price"]} | future))
+    assert lifts_at(got, weeks) == [1.0] * 4 and (got.forecast_units == 0.0).all()
+
+
+def pooled_kind_inputs():
+    """Display ratios by UPC (current base 10): 1001 -> 2, 2, 2; 1003 -> 3, 4 (pooled by week: 2).
+
+    The median of the per-UPC medians would be median(2, 3.5) = 2.75. 1002 has one feature week of
+    ratio 5 only. 1004 has no promotion history. 1005 has a zero baseline and a display week (skipped).
+    Every UPC plans display in FUTURE[0], both in FUTURE[1] and price in FUTURE[2].
+    """
+    flat = {ago(k): 10 for k in range(13)}
+    history = {
+        1001: (flat | {ago(2): 20, ago(4): 20, ago(6): 20}, {ago(2): (0, 1.0, 0), ago(4): (0, 1.0, 0), ago(6): (0, 1.0, 0)}),
+        1002: (flat | {ago(3): 50}, {ago(3): (1.0, 0, 0)}),
+        1003: (flat | {ago(5): 30, ago(7): 40}, {ago(5): (0, 0.8, 0), ago(7): (0.2, 0.9, 0.0)}),
+        1004: (flat, {}),
+        1005: ({ago(k): 0 for k in range(13)} | {ago(2): 50}, {ago(2): (0, 1.0, 0)}),
+    }
+    future = {FUTURE[0]: (0, 1.0, 0), FUTURE[1]: (1.0, 1.0, 0), FUTURE[2]: (0, 0, 1.0)}
+    s = pd.concat([ships(proxies, u) for u, (proxies, _) in history.items()], ignore_index=True)
+    p = pd.concat([plan(shares | future, u) for u, (_, shares) in history.items()], ignore_index=True)
+    return s, p
+
+
+def test_four_pooled_inserts_the_week_pooled_median_after_the_own_kind(monkeypatch):
+    s, p = pooled_kind_inputs()
+    upcs = (1001, 1002, 1003, 1004, 1005)
+    weeks = FUTURE[:3]
+    four = run_mode(monkeypatch, "four", s, p, upcs)
+    pooled = run_mode(monkeypatch, "four_pooled", s, p, upcs)
+    expected_four = {1001: [2, 2, 2], 1002: [5, 5, 5], 1003: [3.5, 3.5, 3.5], 1004: [1, 1, 1], 1005: [1, 1, 1]}
+    # display: own kind first (1001, 1003), else the pool of display weeks (2, not 2.75); both and
+    # price exist nowhere, so they continue as in "four".
+    expected_pooled = {1001: [2, 2, 2], 1002: [2, 5, 5], 1003: [3.5, 3.5, 3.5], 1004: [2, 1, 1], 1005: [2, 1, 1]}
+    for upc in upcs:
+        assert lifts_at(four, weeks, upc) == expected_four[upc]
+        assert lifts_at(pooled, weeks, upc) == expected_pooled[upc]
+    assert (pooled[pooled.upc == 1005].forecast_units == 0.0).all()
+    for mode in MODES:
+        got = run_mode(monkeypatch, mode, s, p, upcs)
+        pd.testing.assert_series_equal(got.baseline_units, four.baseline_units)
+        pd.testing.assert_series_equal(got.promo_planned, four.promo_planned)
+        assert (got.lift[~got.promo_planned] == 1.0).all()
+
+
+def test_four_pooled_reads_every_shipment_upc_whatever_upcs_asked(monkeypatch):
+    s, p = pooled_kind_inputs()
+    alone = run_mode(monkeypatch, "four_pooled", s, p, [1004])
+    everything = run_mode(monkeypatch, "four_pooled", s, p, [1001, 1002, 1003, 1004, 1005])
+    pd.testing.assert_frame_equal(alone, everything[everything.upc == 1004].reset_index(drop=True))
+    assert one(alone, FUTURE[0])["lift"] == 2.0
+    # Without the other UPCs in `shipments` there is nothing to pool.
+    only = run_mode(monkeypatch, "four_pooled", s[s.upc == 1004], p, [1004])
+    assert one(only, FUTURE[0])["lift"] == 1.0
+    # Shipments after as-of + 7 days enter neither the per-kind ratios nor the pool.
+    later = pd.concat([ships({AS_OF + WEEK: 900}, upc=u) for u in (1001, 1003, 1004)], ignore_index=True)
+    p_later = pd.concat([p, *(plan({AS_OF + WEEK: (0, 1.0, 0)}, u) for u in (1001, 1003))], ignore_index=True)
+    got = run_mode(monkeypatch, "four_pooled", pd.concat([s, later], ignore_index=True), p_later, [1004])
+    pd.testing.assert_frame_equal(got, alone)
+
+
+def test_lift_kinds_with_per_week_base_and_other_switches_keep_baselines(monkeypatch):
+    pin(monkeypatch, lift_base="per_week", post_promo=True, level_weight=0.5)
+    s, p = pooled_kind_inputs()
+    upcs = (1001, 1002, 1003, 1004, 1005)
+    frames = {mode: run_mode(monkeypatch, mode, s, p, upcs) for mode in MODES}
+    for got in frames.values():
+        pd.testing.assert_series_equal(got.baseline_units, frames["two"].baseline_units)
+        pd.testing.assert_series_equal(got.promo_planned, frames["two"].promo_planned)
+        not_promo = ~got.promo_planned
+        pd.testing.assert_series_equal(got.lift[not_promo], frames["two"].lift[not_promo])
+    assert not frames["two"].lift.equals(frames["four_pooled"].lift)  # read at call time

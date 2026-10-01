@@ -3,7 +3,16 @@ from datetime import date
 import pandas as pd
 import pytest
 
-from cpfr.evaluation.metrics import DEV_END, actual_at, actuals, is_promo, origins, score, shipment_rounding
+from cpfr.evaluation.metrics import (
+    DEV_END,
+    actual_at,
+    actuals,
+    is_promo,
+    origins,
+    promo_kind,
+    score,
+    shipment_rounding,
+)
 
 FIRST = pd.Timestamp("2009-01-14")
 
@@ -79,10 +88,39 @@ def test_is_promo_uses_threshold_inclusive_and_missing_row_is_false():
     assert is_promo(plan, cells).tolist() == [True, False, True, False]
 
 
+def test_promo_kind_hand_examples_with_exact_threshold_and_missing_row():
+    plan = pd.DataFrame(
+        {
+            "upc": [1, 1, 1, 1, 1, 1, 1, 2],
+            "week_end_date": [week(i) for i in range(7)] + [week(0)],
+            "feature_share": [0.5, 0.5, 0.49, 0.0, 0.2, 0.49, 0.0, 0.9],
+            "display_share": [0.5, 0.49, 0.5, 0.0, 0.3, 0.49, 0.0, 0.0],
+            "tpr_share": [0.0, 0.0, 0.0, 0.5, 0.49, 0.9, 0.0, 0.0],
+        }
+    )
+    # week 7 for upc 1 and week 1 for upc 2 have no plan row.
+    cells = pd.DataFrame(
+        {
+            "upc": [1, 1, 1, 1, 1, 1, 1, 1, 2, 2],
+            "week_end_date": [*(week(i) for i in range(8)), week(0), week(1)],
+        }
+    )
+    got = promo_kind(plan, cells)
+    assert got.tolist() == ["both", "feature", "display", "price", "none", "price", "none", "none", "feature", "none"]
+    assert ((got != "none") == is_promo(plan, cells)).all()
+
+
+def test_promo_kind_empty_cells():
+    plan = pd.DataFrame(
+        {"upc": [1], "week_end_date": [week(0)], "feature_share": [1.0], "display_share": [0.0], "tpr_share": [0.0]}
+    )
+    assert promo_kind(plan, pd.DataFrame({"upc": [], "week_end_date": []})).tolist() == []
+
+
 # --- score -----------------------------------------------------------------
 
 
-def cell(as_of, actual, r, m, c, naive, source, promo):
+def cell(as_of, actual, r, m, c, naive, source, promo, kind=None):
     return {
         "as_of": as_of,
         "upc": 1,
@@ -95,6 +133,7 @@ def cell(as_of, actual, r, m, c, naive, source, promo):
         "source": source,
         "flagged": False,
         "promo": promo,
+        "promo_kind": kind or ("price" if promo else "none"),
     }
 
 
@@ -136,7 +175,7 @@ def test_score_zero_actual_group_is_null():
 
 def test_score_promo_and_source_groups_keep_empty_keys():
     got = score(CELLS)
-    assert set(got) == {"overall", "by_promo", "by_source", "by_origin", "by_period"}
+    assert set(got) == {"overall", "by_promo", "by_source", "by_origin", "by_period", "by_promo_kind"}
     assert got["by_promo"]["promo"]["cells"] == 1
     assert got["by_promo"]["promo"]["retailer"] == {"wape": pytest.approx(10 / 30), "bias": pytest.approx(-10 / 30)}
     assert got["by_promo"]["non_promo"]["cells"] == 3
@@ -187,6 +226,48 @@ def test_score_by_period_keeps_empty_keys():
     }
     empty = score(CELLS.iloc[0:0])["by_period"]
     assert empty["dev"]["cells"] == 0 and empty["test"]["cells"] == 0
+
+
+KINDS = {"both", "display", "feature", "price", "none"}
+EMPTY = {"cells": 0, **{f: {"wape": None, "bias": None} for f in ["retailer", "manufacturer", "consensus", "naive"]}}
+
+
+def test_score_by_promo_kind_splits_kind_and_period():
+    cells = pd.DataFrame(
+        [
+            cell("2010-12-31", 10, 12.0, 8.0, 10.0, 5, "average", True, "feature"),
+            cell("2010-10-06", 30, 20.0, 36.0, 36.0, 5, "manufacturer", True, "feature"),
+            cell("2011-01-01", 100, 110.0, 90.0, 100.0, 50, "average", True, "feature"),
+            cell("2011-01-01", 40, 44.0, 40.0, 42.0, 20, "average", True, "both"),
+            cell("2010-12-31", 50, 45.0, 50.0, 50.0, 25, "average", False, "none"),
+        ]
+    )
+    got = score(cells)["by_promo_kind"]
+    assert set(got) == KINDS
+    assert all(set(v) == {"overall", "dev", "test"} for v in got.values())
+    feature = got["feature"]
+    assert feature["overall"]["cells"] == 3
+    assert feature["overall"]["retailer"] == {"wape": pytest.approx(22 / 140), "bias": pytest.approx(2 / 140)}
+    assert feature["dev"]["cells"] == 2  # 2010-12-31 is dev (inclusive)
+    assert feature["dev"]["retailer"] == {"wape": pytest.approx(12 / 40), "bias": pytest.approx(-8 / 40)}
+    assert feature["test"]["cells"] == 1
+    assert feature["test"]["manufacturer"] == {"wape": pytest.approx(0.1), "bias": pytest.approx(-0.1)}
+    assert got["both"]["overall"]["retailer"] == {"wape": pytest.approx(0.1), "bias": pytest.approx(0.1)}
+    assert got["both"]["dev"] == EMPTY and got["both"]["test"]["cells"] == 1
+    assert got["none"]["dev"]["retailer"] == {"wape": pytest.approx(0.1), "bias": pytest.approx(-0.1)}
+    assert got["none"]["test"] == EMPTY
+    for k in ("display", "price"):
+        assert got[k] == {"overall": EMPTY, "dev": EMPTY, "test": EMPTY}
+
+
+def test_score_by_promo_kind_keeps_empty_keys_on_empty_input():
+    got = score(CELLS.iloc[0:0])["by_promo_kind"]
+    assert got == {k: {"overall": EMPTY, "dev": EMPTY, "test": EMPTY} for k in KINDS}
+
+
+def test_score_requires_promo_kind_column():
+    with pytest.raises(KeyError):
+        score(CELLS.drop(columns="promo_kind"))
 
 
 def test_score_values_are_plain_python():

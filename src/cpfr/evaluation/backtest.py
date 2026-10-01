@@ -1,8 +1,9 @@
 """Multi-origin backtest command: run consensus at every origin, score the saved cells, write results.
 
 `python -m cpfr.evaluation.backtest [data_dir]` writes <data_dir>/evaluation/backtest/{cells.csv,
-summary.json} and prints the summary. Exit 0 when at least one origin is scored, 1 when none is,
-2 when an input file is missing. Only chain-level cell values and aggregates are written.
+summary.json} and prints the summary. cells.csv carries per-cell `promo` and `promo_kind`; the
+summary holds the `score` groups, `by_promo_kind` included. Exit 0 when at least one origin is
+scored, 1 when none is, 2 when an input file is missing. Only chain-level cell values and aggregates are written.
 """
 
 import datetime as dt
@@ -12,7 +13,16 @@ from pathlib import Path
 
 import pandas as pd
 
-from cpfr.evaluation.metrics import STEP_DAYS, actual_at, actuals, is_promo, origins, score, shipment_rounding
+from cpfr.evaluation.metrics import (
+    STEP_DAYS,
+    actual_at,
+    actuals,
+    is_promo,
+    origins,
+    promo_kind,
+    score,
+    shipment_rounding,
+)
 from cpfr.evaluation.runner import MANUFACTURER, MANUFACTURER_FILES, run_origin
 from cpfr.retailer.forecast import HORIZON_WEEKS
 
@@ -20,7 +30,7 @@ STEP_WEEKS = STEP_DAYS // 7
 RAW = "raw/transactions.parquet"
 INPUTS = [RAW, "retailer/retailer.duckdb", *(f"manufacturer/{name}" for name in MANUFACTURER_FILES)]
 COLUMNS = ["as_of", "upc", "week_end_date", "actual", "retailer", "manufacturer", "consensus", "naive",
-           "source", "flagged", "promo"]
+           "source", "flagged", "promo", "promo_kind"]
 
 
 def _cells(results: list[dict], pos: pd.DataFrame, kellogg: list[int], plan: pd.DataFrame) -> pd.DataFrame:
@@ -38,6 +48,7 @@ def _cells(results: list[dict], pos: pd.DataFrame, kellogg: list[int], plan: pd.
     cells["actual"] = actual_at(actual, cells)
     cells["naive"] = actual_at(actual, pd.DataFrame({"upc": cells.upc, "week_end_date": cells.as_of}))
     cells["promo"] = is_promo(plan, cells)
+    cells["promo_kind"] = promo_kind(plan, cells)
     return cells[COLUMNS]
 
 

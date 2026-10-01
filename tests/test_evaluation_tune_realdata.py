@@ -44,10 +44,8 @@ def test_tune_on_real_data(tmp_path, capsys):
     assert code == 0
     summary = json.loads((tmp_path / "evaluation" / "tune" / "summary.json").read_text())
     assert len(summary["origins"]) == 7
-    assert [(c["lift_base"], c["post_promo"], c["level_weight"]) for c in summary["candidates"]] == list(tune.CANDIDATES)
+    assert [c["lift_kinds"] for c in summary["candidates"]] == list(tune.CANDIDATES)
     for c in summary["candidates"]:
         assert (c["scored_origins"], c["aborted_origins"]) == (7, 0)
-    assert summary["chosen"]["retailer"]["level_weight"] in tune.LEVEL_WEIGHTS
-    m = summary["chosen"]["manufacturer"]
-    assert (m["lift_base"], m["post_promo"], m["level_weight"]) in tune.CANDIDATES
+    assert summary["chosen"]["manufacturer"]["lift_kinds"] in tune.CANDIDATES
     assert _org_files() == before
