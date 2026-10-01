@@ -17,6 +17,8 @@ the LLM never sees them as tool arguments.
 `run_consensus` runs the retailer-initiated consensus procedure of `cpfr.retailer.consensus`
 through the same bound client: its questions go through `ask_manufacturer`, and the one
 consensus message is the only exception to the template-only rule (one data part, no text).
+`resend_consensus` sends a saved undelivered run again with the same settings, and
+`list_undelivered_consensus` lists those runs.
 """
 
 import datetime as dt
@@ -94,7 +96,16 @@ You are an internal assistant for the demand planners of a grocery retailer, in 
   flagged cell where the manufacturer plans a promotion the manufacturer's number was chosen
   (manufacturer), for a flagged cell without one the retailer's number was chosen (retailer),
   and otherwise the two were averaged (average). If status is aborted, report the reason. If
-  delivered is false, say the result was saved but the manufacturer did not confirm receipt.
+  delivered is false, say the result was saved but the manufacturer did not confirm receipt,
+  give its run_id and say that it can be sent again.
+- Call resend_consensus only when the employee asks to send a run again. Never resend on your
+  own and never repeat a resend automatically.
+- When asked which runs were not delivered, answer with list_undelivered_consensus.
+- After resend_consensus: if reason is already_received or ok, say the run was delivered; if it
+  is already_delivered, say the run had already been delivered. If it is as_of_mismatch,
+  forecast_mismatch, as_of_changed or forecast_changed, say that this run will not be accepted
+  even if sent again and that a new run with run_consensus is needed. For any other reason,
+  report the reason as it is.
 """
 
 
@@ -257,7 +268,7 @@ def build_tools(
     as_of: dt.date | str | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> list[Callable]:
-    """The four planner tools. Raises ValueError if `manufacturer_name` has no products.
+    """The six planner tools. Raises ValueError if `manufacturer_name` has no products.
 
     `http_client` is injectable (tests); otherwise one client is opened per call.
     """
@@ -447,7 +458,46 @@ def build_tools(
             push=_push,
         )
 
-    return [list_products, chain_weekly_sales, ask_manufacturer, run_consensus]
+    def list_undelivered_consensus() -> dict:
+        """List saved consensus runs with the manufacturer that it has not confirmed receiving.
+
+        Returns:
+            runs: one dict per run, oldest first, with run_id, as_of and created_at (no numbers).
+        """
+        return consensus.list_undelivered(data_dir, manufacturer_name)
+
+    async def resend_consensus(run_id: str) -> dict:
+        """Send one saved, undelivered consensus run to the manufacturer again. Use only when asked.
+
+        The same run is sent (same run_id and numbers, after checking that the retailer forecast
+        is unchanged); it is not a new run.
+
+        Args:
+            run_id: The run_id of a saved run (from run_consensus or list_undelivered_consensus).
+
+        Returns:
+            run_id, status (sent, or refused when nothing was sent), reason and delivered (true
+            when the manufacturer has the run; null when the run_id is unknown).
+        """
+        return await consensus.resend(
+            data_dir=data_dir,
+            manufacturer_name=manufacturer_name,
+            own_upcs=own_upcs,
+            configured=configured,
+            effective=effective,
+            run_id=run_id,
+            ask=ask_manufacturer,
+            push=_push,
+        )
+
+    return [
+        list_products,
+        chain_weekly_sales,
+        ask_manufacturer,
+        run_consensus,
+        list_undelivered_consensus,
+        resend_consensus,
+    ]
 
 
 def build_planner_agent(

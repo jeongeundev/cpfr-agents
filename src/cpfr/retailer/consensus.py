@@ -15,7 +15,8 @@ The questions go through the planner's `ask_manufacturer` (template text, Bearer
 results, beyond-horizon rows dropped) and the message through the planner's client; both are
 passed in as `ask` and `push`, so this module does not import the planner at load time.
 
-Run as `python -m cpfr.retailer.consensus` with the planner's environment variables (no model).
+Run as `python -m cpfr.retailer.consensus` with the planner's environment variables (no model);
+`--resend RUN_ID` and `--undelivered` run the other two through the planner tools.
 """
 
 import asyncio
@@ -413,14 +414,38 @@ def list_undelivered(data_dir: Path | str, manufacturer_name: str) -> dict:
 # --- command line --------------------------------------------------------------------------------
 
 
-def main(http_client: httpx.AsyncClient | None = None) -> int:
-    """Run once from the planner's environment variables; print the result JSON.
+def _parse_args(argv: list[str]) -> tuple[str, str | None]:
+    """(mode, run_id) from the arguments; raises ValueError with a one-line message otherwise."""
+    if not argv:
+        return "run", None
+    if argv == ["--undelivered"]:
+        return "undelivered", None
+    if "--resend" in argv and "--undelivered" in argv:
+        raise ValueError("--resend and --undelivered cannot be used together")
+    if argv[0] == "--resend":
+        if len(argv) == 1 or argv[1].startswith("-"):
+            raise ValueError("--resend needs a run_id")
+        if len(argv) == 2:
+            return "resend", argv[1]
+    raise ValueError(f"unknown arguments: {' '.join(argv)} (use no argument, --resend RUN_ID or --undelivered)")
 
-    Exit 0 when completed (delivered or not), 1 when aborted, 2 on a configuration error.
-    `http_client` is injectable (tests).
+
+def main(argv: list[str] | None = None, http_client: httpx.AsyncClient | None = None) -> int:
+    """Run from the planner's environment variables and print the result JSON.
+
+    No argument: one consensus run; exit 0 when completed (delivered or not), 1 when aborted.
+    `--resend RUN_ID`: send that saved run again; exit 0 when the run ends delivered (including
+    already_delivered), else 1. `--undelivered`: list undelivered runs; exit 0. Exit 2 on a bad
+    argument or a configuration error. `argv` excludes the program name (None means no
+    argument); `http_client` is injectable (tests).
     """
     from cpfr.retailer import planner  # planner imports this module, so load it only here
 
+    try:
+        mode, run_id = _parse_args(list(argv or []))
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     values = {name: os.environ.get(name) for name in REQUIRED_ENV}
     for name, value in values.items():
         if not value:
@@ -438,10 +463,18 @@ def main(http_client: httpx.AsyncClient | None = None) -> int:
     except (ValueError, duckdb.Error) as exc:
         print(f"configuration error: {' '.join(str(exc).split())}", file=sys.stderr)
         return 2
-    result = asyncio.run({t.__name__: t for t in tools}["run_consensus"]())
+    tools = {t.__name__: t for t in tools}
+    if mode == "undelivered":
+        print(json.dumps(tools["list_undelivered_consensus"](), ensure_ascii=False))
+        return 0
+    if mode == "resend":
+        result = asyncio.run(tools["resend_consensus"](run_id))
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["delivered"] is True else 1
+    result = asyncio.run(tools["run_consensus"]())
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result["status"] == "completed" else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

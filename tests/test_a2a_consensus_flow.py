@@ -9,11 +9,13 @@ forecast is known by hand: a flat baseline per UPC, a lift of 2 learned from one
 week, and planned future promotions that make flagged cells of both kinds plus unflagged ones.
 The as-of week is the last fixture week, so the 13-week window is longer than the retailer's
 6 weeks; manufacturer rows outside the window (older, or past as-of + 7 days) are outliers that
-would change the forecast if they were read.
+would change the forecast if they were read. The resend tests send a saved run again through
+the planner's resend_consensus tool against the same real server.
 """
 
 import asyncio
 import datetime as dt
+import inspect
 import json
 import re
 
@@ -21,6 +23,7 @@ import httpx
 import pandas as pd
 import pytest
 from fakes import ScriptedLlm, texts
+from starlette.responses import JSONResponse
 from test_a2a_flow import _model_input
 from test_a2a_reverse_flow import _TEMPLATE_RE, TOKEN, TOKENS, URL, answer_template
 from test_retailer_consensus import retailer_values
@@ -300,3 +303,92 @@ def test_manufacturer_model_without_tool_call_aborts_without_trace(mixed_dir):
     assert _saved(mixed_dir / "manufacturer" / "consensus") == []
     assert not any(l["request"] == "consensus_push" for l in _lines(r_audit.audit_path(mixed_dir)))
     assert _lines(m_audit.audit_path(mixed_dir)) == []
+
+
+# --- resend against the real manufacturer server ---------------------------------------------
+
+
+def reject_consensus_message(app):
+    """The real app, except that a request carrying the consensus message gets 401 (questions pass)."""
+
+    async def wrapped(scope, receive, send):
+        if scope["type"] != "http":
+            return await app(scope, receive, send)
+        messages = []
+        while True:
+            message = await receive()
+            messages.append(message)
+            if message["type"] != "http.request" or not message.get("more_body"):
+                break
+        body = b"".join(m.get("body", b"") for m in messages)
+        if b"cpfr.consensus.v1" in body:
+            return await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
+        pending = iter(messages)
+
+        async def replay():
+            return next(pending, None) or await receive()
+
+        await app(scope, replay, send)
+
+    return wrapped
+
+
+def planner_call(data_dir, manufacturer_model, tool, *args, wrap=None, manufacturer_as_of=AS_OF):
+    """One planner tool call against a fresh in-process manufacturer app (optionally wrapped)."""
+
+    async def go():
+        app = server.create_app(data_dir, as_of=manufacturer_as_of, model=manufacturer_model, tokens=TOKENS)
+        http = httpx.AsyncClient(transport=httpx.ASGITransport(app=wrap(app) if wrap else app), timeout=30)
+        try:
+            tools = planner.build_tools(data_dir, URL, TOKEN, NAME, as_of=AS_OF, http_client=http)
+            out = {t.__name__: t for t in tools}[tool](*args)
+            return await out if inspect.isawaitable(out) else out
+        finally:
+            await http.aclose()
+            await app.state.request_handler.aclose()
+
+    return asyncio.run(go())
+
+
+def _record(data_dir, run_id):
+    return json.loads((data_dir / "retailer" / "consensus" / f"{run_id}.json").read_text())
+
+
+def _set_delivered(data_dir, run_id, value):
+    path = data_dir / "retailer" / "consensus" / f"{run_id}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "delivered": value}, indent=2))
+
+
+def test_resend_after_a_rejected_consensus_message(mixed_dir):
+    first = ScriptedLlm(script=[answer_template, "forecast sent", answer_template, "plan sent"])
+    out = planner_call(mixed_dir, first, "run_consensus", wrap=reject_consensus_message)
+    assert (out["status"], out["delivered"]) == ("completed", False)
+    run_id = out["run_id"]
+    assert _record(mixed_dir, run_id)["delivered"] is False
+    assert _saved(mixed_dir / "manufacturer" / "consensus") == []
+    listed = planner_call(mixed_dir, ScriptedLlm(script=[]), "list_undelivered_consensus")
+    assert [r["run_id"] for r in listed["runs"]] == [run_id]
+
+    again = planner_call(mixed_dir, ScriptedLlm(script=[answer_template, "forecast sent"]), "resend_consensus", run_id)
+    assert again == {"run_id": run_id, "status": "sent", "reason": "ok", "delivered": True}
+    record = _record(mixed_dir, run_id)
+    assert record["delivered"] is True and record["cells"] == out["cells"]
+    [m_path] = _saved(mixed_dir / "manufacturer" / "consensus")
+    assert m_path.name == f"{run_id}.json" and json.loads(m_path.read_text())["cells"] == record["cells"]
+    assert [l["request"] for l in _lines(r_audit.audit_path(mixed_dir))] == ["consensus_push", "consensus_resend"]
+    assert planner_call(mixed_dir, ScriptedLlm(script=[]), "list_undelivered_consensus") == {"runs": []}
+
+
+@pytest.mark.parametrize("manufacturer_as_of", [AS_OF, "2011-02-02"], ids=["same as-of", "earlier as-of"])
+def test_resend_after_a_lost_receipt_is_already_received(mixed_dir, manufacturer_as_of):
+    first = ScriptedLlm(script=[answer_template, "forecast sent", answer_template, "plan sent"])
+    out = planner_call(mixed_dir, first, "run_consensus")
+    assert out["delivered"] is True
+    run_id = out["run_id"]
+    _set_delivered(mixed_dir, run_id, False)  # the receipt was lost on the way back
+
+    again = planner_call(mixed_dir, ScriptedLlm(script=[answer_template, "forecast sent"]), "resend_consensus", run_id,
+                         manufacturer_as_of=manufacturer_as_of)
+    assert again == {"run_id": run_id, "status": "sent", "reason": "already_received", "delivered": True}
+    assert _record(mixed_dir, run_id)["delivered"] is True
+    assert len(_saved(mixed_dir / "manufacturer" / "consensus")) == 1
