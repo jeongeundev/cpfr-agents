@@ -149,8 +149,9 @@ def forecast(
     """Forecast rows for the HORIZON_WEEKS weeks after `effective_as_of`, sorted by (upc, week_end_date).
 
     `shipments` and `promo_plan` are the manufacturer's own rows; only `upcs` are forecast. The
-    pooled post-promotion factor and the "four_pooled" sub-kind pool read every UPC in `shipments`, so a UPC's rows do not depend on
-    which other UPCs are asked. A UPC without a sales proxy in the recent window has no rows.
+    pooled post-promotion factor and the "four_pooled" sub-kind pool read every UPC in `shipments`,
+    so a UPC's rows do not depend on which other UPCs are asked. A UPC without a sales proxy in the
+    recent window has no rows.
     """
     as_of = pd.Timestamp(effective_as_of)
     sales = pd.DataFrame(
