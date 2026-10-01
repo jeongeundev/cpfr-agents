@@ -82,8 +82,8 @@ def test_constants():
     assert BASELINE_WEEKS == 13  # fixed; chosen on the dev origins in decision 0009
     assert MODULE_SWITCHES == ("per_week", False, 0.25)  # fixed; chosen on the dev origins in decision 0013
     assert MODULE_LIFT_KINDS == "four_pooled"  # fixed; chosen on the dev origins in decision 0015
-    model, intercept = MODULE_LIFT_SWITCHES[:2]
-    assert (model, None if model == "kinds" else intercept) in tune.CANDIDATES  # a candidate of the tune command
+    switches = {"LIFT_PRICE": fc.LIFT_PRICE, "LIFT_SMEAR": fc.LIFT_SMEAR, "LIFT_HALF_LIFE_WEEKS": fc.LIFT_HALF_LIFE_WEEKS}
+    assert switches in [swap for _, swap in tune.CANDIDATES]  # a candidate of the tune command
 
 
 def test_switch_constants_are_in_range():
