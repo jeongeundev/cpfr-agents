@@ -29,6 +29,7 @@ def current_model():
         mp.setattr(m_forecast, "POST_PROMO", False)
         mp.setattr(m_forecast, "LEVEL_WEIGHT", 0.0)
         mp.setattr(m_forecast, "LIFT_KINDS", "two")
+        mp.setattr(m_forecast, "LIFT_MODEL", "kinds")
         mp.setattr(retailer_forecast, "LEVEL_WEIGHT", 0.0)
         yield
 

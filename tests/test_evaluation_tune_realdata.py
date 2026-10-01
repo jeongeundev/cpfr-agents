@@ -15,6 +15,9 @@ DATA = Path(__file__).parents[1] / "data"
 RAW = DATA / "raw" / "transactions.parquet"
 DB = DATA / "retailer" / "retailer.duckdb"
 M_FILES = ("products.parquet", "shipments.parquet", "promo_plan.parquet")
+TOP_KEYS = {"created_at", "manufacturer", "dev_end", "origins", "min_gain", "fixed", "candidates", "chosen"}
+CANDIDATE_KEYS = {"lift_model", "lift_intercept", "scored_origins", "aborted_origins", "cells",
+                  "regression_cells", "fallback_cells", "overall", "by_source", "by_promo_kind"}
 
 pytestmark = [
     pytest.mark.realdata,
@@ -44,8 +47,11 @@ def test_tune_on_real_data(tmp_path, capsys):
     assert code == 0
     summary = json.loads((tmp_path / "evaluation" / "tune" / "summary.json").read_text())
     assert len(summary["origins"]) == 7
-    assert [c["lift_kinds"] for c in summary["candidates"]] == list(tune.CANDIDATES)
+    assert set(summary) == TOP_KEYS
+    assert [(c["lift_model"], c["lift_intercept"]) for c in summary["candidates"]] == list(tune.CANDIDATES)
     for c in summary["candidates"]:
+        assert set(c) == CANDIDATE_KEYS
         assert (c["scored_origins"], c["aborted_origins"]) == (7, 0)
-    assert summary["chosen"]["manufacturer"]["lift_kinds"] in tune.CANDIDATES
+    chosen = summary["chosen"]["manufacturer"]
+    assert (chosen["lift_model"], chosen["lift_intercept"]) in tune.CANDIDATES
     assert _org_files() == before

@@ -21,6 +21,7 @@ COLUMNS = ["upc", "week_end_date", "forecast_units", "baseline_units", "lift", "
 FUTURE = [AS_OF + k * WEEK for k in range(1, 14)]
 MODULE_SWITCHES = (fc.LIFT_BASE, fc.POST_PROMO, fc.LEVEL_WEIGHT)  # read before any test pins them
 MODULE_LIFT_KINDS = fc.LIFT_KINDS
+MODULE_LIFT_SWITCHES = (fc.LIFT_MODEL, fc.LIFT_INTERCEPT, fc.LIFT_MIN_WEEKS_PER_COEF, fc.LIFT_SHARE_STEP)
 
 
 def window_weeks():
@@ -58,6 +59,7 @@ def current_model(monkeypatch):
     """Hand-computed numbers below assume the 0009 model unless a test switches a constant itself."""
     pin(monkeypatch)
     monkeypatch.setattr(fc, "LIFT_KINDS", "two")
+    monkeypatch.setattr(fc, "LIFT_MODEL", "kinds")
 
 
 def one(frame, week):
@@ -70,7 +72,9 @@ def test_constants():
     assert WINDOW_WEEKS == 13 and HORIZON_WEEKS == 13
     assert BASELINE_WEEKS == 13  # fixed; chosen on the dev origins in decision 0009
     assert MODULE_SWITCHES == ("per_week", False, 0.25)  # fixed; chosen on the dev origins in decision 0013
-    assert MODULE_LIFT_KINDS in tune.CANDIDATES  # a candidate of the tune command
+    assert MODULE_LIFT_KINDS == "four_pooled"  # fixed; chosen on the dev origins in decision 0015
+    model, intercept = MODULE_LIFT_SWITCHES[:2]
+    assert (model, None if model == "kinds" else intercept) in tune.CANDIDATES  # a candidate of the tune command
 
 
 def test_switch_constants_are_in_range():
@@ -689,3 +693,341 @@ def test_lift_kinds_with_per_week_base_and_other_switches_keep_baselines(monkeyp
         not_promo = ~got.promo_planned
         pd.testing.assert_series_equal(got.lift[not_promo], frames["two"].lift[not_promo])
     assert not frames["two"].lift.equals(frames["four_pooled"].lift)  # read at call time
+
+
+# --- LIFT_MODEL: continuous lift fitted on the plan values -----------------------------------------
+
+REGRESSIONS = ("display", "display_feature", "display_feature_discount")
+INTERCEPTS = ("pooled", "per_upc")
+SOURCES = ["upc", "week_end_date", "lift_source"]
+
+
+def plan4(rows, upc=1001):
+    """Plan rows from {week: (feature, display, tpr, avg_discount)}."""
+    data = [(upc, pd.Timestamp(w), *v) for w, v in rows.items()]
+    return pd.DataFrame(
+        data, columns=["upc", "week_end_date", "feature_share", "display_share", "tpr_share", "avg_discount"]
+    )
+
+
+def switch(monkeypatch, model, intercept="pooled", min_weeks=3, step=None):
+    monkeypatch.setattr(fc, "LIFT_MODEL", model)
+    monkeypatch.setattr(fc, "LIFT_INTERCEPT", intercept)
+    monkeypatch.setattr(fc, "LIFT_MIN_WEEKS_PER_COEF", min_weeks)
+    monkeypatch.setattr(fc, "LIFT_SHARE_STEP", step)
+
+
+def log2_ratio(a, feature, display, discount):
+    """The fit data below follow log2(ratio) = a + 2 display + feature + 10 discount."""
+    return a + 2 * display + feature + 10 * discount
+
+
+# Fit design points (feature, display, discount) per model; an input the model does not use is held
+# at one value (feature 0, discount 0.1), so it folds into the intercept.
+POINTS = {
+    "display": [(0.0, 0.5, 0.1), (0.0, 0.75, 0.1), (0.0, 1.0, 0.1)],
+    "display_feature": [(0.0, 0.5, 0.1), (0.0, 1.0, 0.1), (1.0, 0.5, 0.1)],
+    "display_feature_discount": [(0.0, 0.5, 0.1), (0.0, 1.0, 0.1), (1.0, 0.5, 0.1), (0.0, 0.5, 0.2)],
+}
+UPC_A = {1001: 1.0, 1002: 2.0}  # per-UPC intercepts in log2; pooled over the same design -> 1.5
+# Future plan of every UPC (feature, display, tpr, discount): display, both, price; then nothing.
+FUTURE_PLAN = {
+    FUTURE[0]: (0.0, 0.6, 0.0, 0.1),
+    FUTURE[1]: (1.0, 0.8, 0.0, 0.1),
+    FUTURE[2]: (0.0, 0.2, 0.9, 0.15),
+}
+
+
+def regression_inputs(model):
+    """1001 and 1002: plain 10 (baseline 10) and two past promotion weeks per design point, ratios
+    r / 2 and 2 r around r = 2 ** log2_ratio, so least squares recovers the plane exactly. 1003 is
+    plain only (no fit week). Every UPC plans FUTURE_PLAN. Fit ratios span [4, 64] for every model.
+    """
+    frames, plans = [], []
+    for upc, a in UPC_A.items():
+        proxies, rows = {ago(k): 10 for k in range(13)}, {}
+        for j, (f, d, disc) in enumerate(POINTS[model]):
+            r = 2 ** log2_ratio(a, f, d, disc)
+            for i, ratio in enumerate((r / 2, 2 * r)):
+                week = ago(20 + 2 * j + i)
+                proxies[week] = 10 * ratio
+                rows[week] = (f, d, 0.0, disc)
+        frames.append(ships(proxies, upc))
+        plans.append(plan4(rows | FUTURE_PLAN, upc))
+    frames.append(ships({ago(k): 10 for k in range(13)}, upc=1003))
+    plans.append(plan4(FUTURE_PLAN, 1003))
+    return pd.concat(frames, ignore_index=True), pd.concat(plans, ignore_index=True)
+
+
+def expected_lift(model, a, week):
+    f, d, _, disc = FUTURE_PLAN[week]
+    f = f if model != "display" else 0.0
+    disc = disc if model == "display_feature_discount" else 0.1
+    return 2 ** log2_ratio(a, f, d, disc)
+
+
+ALL = [1001, 1002, 1003]
+
+
+@pytest.mark.parametrize("model", REGRESSIONS)
+def test_pooled_regression_lift_by_hand(monkeypatch, model):
+    s, p = regression_inputs(model)
+    switch(monkeypatch, model, "pooled")
+    got = forecast(s, p, ALL, AS_OF)
+    assert_product_rule(got)
+    assert (got.baseline_units == 10.0).all()
+    for upc in ALL:  # one intercept for every UPC, also 1003 without fit weeks
+        own = got[got.upc == upc]
+        for week in FUTURE[:3]:
+            assert one(own, week)["lift"] == pytest.approx(expected_lift(model, 1.5, week), rel=1e-9)
+        assert (own.lift[~own.promo_planned] == 1.0).all()
+
+
+def test_pooled_display_lift_literal(monkeypatch):
+    s, p = regression_inputs("display")
+    switch(monkeypatch, "display", "pooled")
+    got = forecast(s, p, [1001], AS_OF)
+    # log2 = 1.5 + 2 x 0.6 + 1 (feature 0, discount 0.1 folded in) = 3.7
+    assert one(got, FUTURE[0])["lift"] == pytest.approx(2**3.7, rel=1e-9)
+    assert one(got, FUTURE[0])["forecast_units"] == pytest.approx(10 * 2**3.7, rel=1e-9)
+
+
+@pytest.mark.parametrize("model", REGRESSIONS)
+def test_per_upc_regression_lift_by_hand(monkeypatch, model):
+    s, p = regression_inputs(model)
+    switch(monkeypatch, "kinds")
+    kinds = forecast(s, p, ALL, AS_OF)
+    switch(monkeypatch, model, "per_upc")
+    got = forecast(s, p, ALL, AS_OF)
+    assert_product_rule(got)
+    for upc, a in UPC_A.items():
+        own = got[got.upc == upc]
+        for week in FUTURE[:3]:
+            assert one(own, week)["lift"] == pytest.approx(expected_lift(model, a, week), rel=1e-9)
+    # 1003 has no fit week: its promotion weeks keep the current (kinds) lift.
+    pd.testing.assert_frame_equal(
+        got[got.upc == 1003].reset_index(drop=True), kinds[kinds.upc == 1003].reset_index(drop=True)
+    )
+    assert (got[got.upc == 1003].lift == 1.0).all()  # "two" without own promotion history
+
+
+def exact_display(displays, upc=1001):
+    """One past promotion week per display share d with ratio 2 ** (1 + 2 d) (an exact fit)."""
+    proxies, rows = {ago(k): 10 for k in range(13)}, {}
+    for j, d in enumerate(displays):
+        proxies[ago(20 + j)] = 10 * 2 ** (1 + 2 * d)
+        rows[ago(20 + j)] = (0.0, d, 0.0, 0.1)
+    return proxies, rows
+
+
+def test_minimum_weeks_boundary_uses_n_equal_to_3p(monkeypatch):
+    proxies, rows = exact_display([0.5, 0.6, 0.7, 0.8, 0.9, 1.0])  # n = 6 = 3 x p (p = 2)
+    future = {FUTURE[0]: (0.0, 0.75, 0.0, 0.1)}
+    s, p = ships(proxies), plan4(rows | future)
+    switch(monkeypatch, "display")
+    got = forecast(s, p, [1001], AS_OF)
+    assert one(got, FUTURE[0])["lift"] == pytest.approx(2**2.5, rel=1e-9)
+    assert fc.lift_sources(s, p, [1001], AS_OF).lift_source.tolist() == ["regression"] + ["none"] * 12
+    # n = 5 = 3p - 1: no fit, the current lift everywhere.
+    fewer = s[s.week_end_date != pd.Timestamp(ago(25) + WEEK)]
+    switch(monkeypatch, "kinds")
+    kinds = forecast(fewer, p, [1001], AS_OF)
+    switch(monkeypatch, "display")
+    pd.testing.assert_frame_equal(forecast(fewer, p, [1001], AS_OF), kinds)
+    assert fc.lift_sources(fewer, p, [1001], AS_OF).lift_source.tolist() == ["kinds"] + ["none"] * 12
+    # The weeks-per-coefficient count is read at call time: 4 x 2 = 8 > 6.
+    switch(monkeypatch, "kinds")
+    kinds_all = forecast(s, p, [1001], AS_OF)
+    switch(monkeypatch, "display", min_weeks=4)
+    pd.testing.assert_frame_equal(forecast(s, p, [1001], AS_OF), kinds_all)
+    switch(monkeypatch, "display", min_weeks=2)
+    assert one(forecast(fewer, p, [1001], AS_OF), FUTURE[0])["lift"] == pytest.approx(2**2.5, rel=1e-9)
+
+
+def test_rank_deficient_fit_falls_back_to_kinds(monkeypatch):
+    s, p = regression_inputs("display")  # feature is 0 in every fit week
+    switch(monkeypatch, "kinds")
+    kinds = forecast(s, p, ALL, AS_OF)
+    for intercept in INTERCEPTS:
+        switch(monkeypatch, "display_feature", intercept)
+        pd.testing.assert_frame_equal(forecast(s, p, ALL, AS_OF), kinds)
+        sources = fc.lift_sources(s, p, ALL, AS_OF)
+        assert set(sources.lift_source) == {"kinds", "none"}
+
+
+def test_clamp_to_the_fit_ratio_range(monkeypatch):
+    proxies, rows = exact_display([0.5, 0.55, 0.6, 0.65, 0.7, 0.75])  # ratios 2 ** 2 .. 2 ** 2.5
+    future = {FUTURE[0]: (0.0, 1.0, 0.0, 0.1), FUTURE[1]: (0.0, 0.0, 0.9, 0.1), FUTURE[2]: (0.0, 0.6, 0.0, 0.1)}
+    s, p = ships(proxies), plan4(rows | future)
+    switch(monkeypatch, "display")
+    got = forecast(s, p, [1001], AS_OF)
+    assert one(got, FUTURE[0])["lift"] == proxies[ago(25)] / 10.0  # 2 ** 3 clamped to the largest ratio
+    assert one(got, FUTURE[1])["lift"] == proxies[ago(20)] / 10.0  # 2 ** 1 clamped to the smallest ratio
+    assert one(got, FUTURE[2])["lift"] == pytest.approx(2**2.2, rel=1e-9)  # inside the range
+    # Every fit ratio equal: the lift is that value.
+    flat = {w: (40 if w in rows else u) for w, u in proxies.items()}
+    got = forecast(ships(flat), p, [1001], AS_OF)
+    assert [one(got, w)["lift"] for w in FUTURE[:3]] == [4.0, 4.0, 4.0]
+
+
+def test_missing_discount_at_a_forecast_week_and_in_fit_weeks(monkeypatch):
+    model = "display_feature_discount"
+    s, p = regression_inputs(model)
+    switch(monkeypatch, model, "pooled")
+    before = forecast(s, p, ALL, AS_OF)
+    # A past promotion week with a missing discount and one with ratio 0 are left out of the fit.
+    extra_s = ships({ago(40): 10_000, ago(41): 0}, upc=1001)
+    extra_p = plan4({ago(40): (0.0, 0.9, 0.0, float("nan")), ago(41): (0.0, 0.9, 0.0, 0.1)}, 1001)
+    s2, p2 = pd.concat([s, extra_s], ignore_index=True), pd.concat([p, extra_p], ignore_index=True)
+    after = forecast(s2, p2, ALL, AS_OF)
+    pd.testing.assert_series_equal(after.lift, before.lift)
+    # A missing discount at 1001's FUTURE[0]: that week only takes the current lift.
+    hit = (p2.upc == 1001) & (p2.week_end_date == pd.Timestamp(FUTURE[0]))
+    p2.loc[hit, "avg_discount"] = float("nan")
+    got = forecast(s2, p2, ALL, AS_OF)
+    switch(monkeypatch, "kinds")
+    kinds = forecast(s2, p2, ALL, AS_OF)
+    switch(monkeypatch, model, "pooled")
+    own = got[got.upc == 1001]
+    assert one(own, FUTURE[0])["lift"] == one(kinds[kinds.upc == 1001], FUTURE[0])["lift"]
+    assert one(own, FUTURE[1])["lift"] == pytest.approx(expected_lift(model, 1.5, FUTURE[1]), rel=1e-9)
+    sources = fc.lift_sources(s2, p2, ALL, AS_OF)
+    by_cell = {(u, w.date()): v for u, w, v in sources.itertuples(index=False)}
+    assert by_cell[(1001, FUTURE[0])] == "kinds"
+    assert by_cell[(1001, FUTURE[1])] == by_cell[(1002, FUTURE[0])] == "regression"
+    # The display-only model does not read the discount, so the same week stays a regression week.
+    switch(monkeypatch, "display", "pooled")
+    by_cell = {(u, w.date()): v for u, w, v in fc.lift_sources(s2, p2, ALL, AS_OF).itertuples(index=False)}
+    assert by_cell[(1001, FUTURE[0])] == "regression"
+
+
+@pytest.mark.parametrize("intercept", INTERCEPTS)
+@pytest.mark.parametrize("model", REGRESSIONS)
+def test_regression_rows_do_not_depend_on_upcs_asked(monkeypatch, model, intercept):
+    s, p = regression_inputs(model)
+    switch(monkeypatch, model, intercept)
+    everything = forecast(s, p, ALL, AS_OF)
+    for upc in ALL:
+        alone = forecast(s, p, [upc], AS_OF)
+        pd.testing.assert_frame_equal(alone, everything[everything.upc == upc].reset_index(drop=True))
+        sources = fc.lift_sources(s, p, ALL, AS_OF)
+        pd.testing.assert_frame_equal(
+            fc.lift_sources(s, p, [upc], AS_OF), sources[sources.upc == upc].reset_index(drop=True)
+        )
+
+
+def test_baseline_and_promo_planned_do_not_depend_on_the_lift_switches(monkeypatch):
+    s, p = regression_inputs("display_feature_discount")
+    switch(monkeypatch, "kinds")
+    kinds = forecast(s, p, ALL, AS_OF)
+    for model in REGRESSIONS:
+        for intercept in INTERCEPTS:
+            for step in (None, 0.1):
+                switch(monkeypatch, model, intercept, step=step)
+                got = forecast(s, p, ALL, AS_OF)
+                assert_product_rule(got)
+                pd.testing.assert_frame_equal(got[["upc", "week_end_date"]], kinds[["upc", "week_end_date"]])
+                pd.testing.assert_series_equal(got.baseline_units, kinds.baseline_units)
+                pd.testing.assert_series_equal(got.promo_planned, kinds.promo_planned)
+                assert (got.lift[~got.promo_planned] == 1.0).all()
+
+
+def test_kinds_ignores_the_other_lift_switches(monkeypatch):
+    s, p = regression_inputs("display_feature")
+    switch(monkeypatch, "kinds")
+    kinds = forecast(s, p, ALL, AS_OF)
+    switch(monkeypatch, "kinds", "per_upc", min_weeks=1, step=0.1)
+    pd.testing.assert_frame_equal(forecast(s, p, ALL, AS_OF), kinds)
+    sources = fc.lift_sources(s, p, ALL, AS_OF)
+    assert (sources.lift_source == kinds.promo_planned.map({True: "kinds", False: "none"})).all()
+
+
+@pytest.mark.parametrize("intercept", INTERCEPTS)
+def test_regression_ignores_shipments_after_as_of_plus_7(monkeypatch, intercept):
+    s, p = regression_inputs("display_feature")
+    switch(monkeypatch, "display_feature", intercept)
+    later = pd.concat([ships({FUTURE[0]: 9_000, FUTURE[1]: 9_000}, upc=u) for u in ALL], ignore_index=True)
+    got = forecast(pd.concat([s, later], ignore_index=True), p, ALL, AS_OF)
+    pd.testing.assert_frame_equal(got, forecast(s, p, ALL, AS_OF))
+    pd.testing.assert_frame_equal(
+        fc.lift_sources(pd.concat([s, later], ignore_index=True), p, ALL, AS_OF), fc.lift_sources(s, p, ALL, AS_OF)
+    )
+
+
+def test_share_step_rounds_only_the_fit_inputs(monkeypatch):
+    # (feature, display) points, three past weeks each; ratios follow the unrounded values.
+    points = [(0.04, 0.52), (0.04, 0.96), (0.46, 0.74), (0.46, 0.52)]
+    rounded = {0.04: 0.0, 0.46: 0.5, 0.52: 0.5, 0.96: 1.0, 0.74: 0.7, 0.63: 0.6}
+    proxies, raw_rows, round_rows = {ago(k): 10 for k in range(13)}, {}, {}
+    for j, (f, d) in enumerate(points):
+        for i, factor in enumerate((0.5, 1.0, 2.0)):
+            week = ago(20 + 3 * j + i)
+            proxies[week] = 10 * factor * 2 ** (1 + 2 * d + f)
+            raw_rows[week] = (f, d, 0.0, 0.1)
+            round_rows[week] = (rounded[f], rounded[d], 0.0, 0.1)
+    future_raw = {FUTURE[0]: (0.04, 0.63, 0.0, 0.1), FUTURE[1]: (0.46, 0.0, 0.0, 0.1)}
+    future_round = {FUTURE[0]: (0.0, 0.6, 0.0, 0.1), FUTURE[1]: (0.5, 0.0, 0.0, 0.1)}
+    s, raw, manual = ships(proxies), plan4(raw_rows | future_raw), plan4(round_rows | future_round)
+    switch(monkeypatch, "display_feature")
+    plain = forecast(s, raw, [1001], AS_OF)
+    by_hand = forecast(s, manual, [1001], AS_OF)
+    switch(monkeypatch, "display_feature", step=0.1)
+    stepped = forecast(s, raw, [1001], AS_OF)
+    assert one(stepped, FUTURE[0])["lift"] == pytest.approx(one(by_hand, FUTURE[0])["lift"], rel=1e-9)
+    assert one(stepped, FUTURE[0])["lift"] != pytest.approx(one(plain, FUTURE[0])["lift"], rel=1e-6)
+    # Promotion weeks and sub-kinds use the raw shares: feature 0.46 alone is still not a promotion.
+    assert not one(stepped, FUTURE[1])["promo_planned"] and one(stepped, FUTURE[1])["lift"] == 1.0
+    pd.testing.assert_series_equal(stepped.promo_planned, plain.promo_planned)
+    pd.testing.assert_series_equal(stepped.baseline_units, plain.baseline_units)
+
+
+def test_lift_switches_are_read_at_call_time(monkeypatch):
+    s, p = regression_inputs("display_feature")
+    frames = {}
+    for key in (("kinds", "pooled"), ("display_feature", "pooled"), ("display_feature", "per_upc"), ("display", "per_upc")):
+        switch(monkeypatch, *key)
+        frames[key] = forecast(s, p, ALL, AS_OF).lift
+    values = list(frames.values())
+    assert all(not a.equals(b) for i, a in enumerate(values) for b in values[i + 1 :])
+
+
+def test_module_lift_switches_are_in_range():
+    model, intercept, min_weeks, step = MODULE_LIFT_SWITCHES
+    assert model in ("kinds", *REGRESSIONS) and intercept in INTERCEPTS
+    assert min_weeks == 3  # fixed before the tune run
+    assert step is None  # only the leakage reference run patches it
+
+
+# --- lift_sources ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("intercept", INTERCEPTS)
+def test_lift_sources_rows_match_forecast(monkeypatch, intercept):
+    s, p = regression_inputs("display")
+    switch(monkeypatch, "display", intercept)
+    got = forecast(s, p, ALL, AS_OF)
+    sources = fc.lift_sources(s, p, ALL, AS_OF)
+    assert list(sources.columns) == SOURCES
+    pd.testing.assert_frame_equal(sources[["upc", "week_end_date"]], got[["upc", "week_end_date"]])
+    expected = {"none", "kinds", "regression"} if intercept == "per_upc" else {"none", "regression"}
+    assert set(sources.lift_source) == expected
+    assert (sources.lift_source[~got.promo_planned] == "none").all()
+    expected_1003 = "kinds" if intercept == "per_upc" else "regression"
+    for upc in ALL:
+        own = sources[sources.upc == upc].lift_source.tolist()
+        promo = expected_1003 if upc == 1003 else "regression"
+        assert own == [promo] * 3 + ["none"] * 10
+
+
+def test_lift_sources_without_rows_and_with_post_promotion_weeks(monkeypatch):
+    switch(monkeypatch, "display")
+    empty = fc.lift_sources(ships({AS_OF - 13 * WEEK: 10}), no_plan(), [1001], AS_OF)
+    assert empty.empty and list(empty.columns) == SOURCES
+    # A post-promotion week takes the post-promotion factor but is not a promotion week: "none".
+    pin(monkeypatch, post_promo=True)
+    s, shares = post_history()
+    p = plan(shares | {FUTURE[0]: (1.0, 0, 0)})
+    got = forecast(s, p, [1001], AS_OF)
+    sources = fc.lift_sources(s, p, [1001], AS_OF)
+    assert one(got, FUTURE[1])["lift"] == 1.375
+    assert sources.lift_source.tolist() == ["kinds"] + ["none"] * 12  # two fit weeks: no fit
