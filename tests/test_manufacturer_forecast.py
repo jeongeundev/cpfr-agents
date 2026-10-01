@@ -72,7 +72,9 @@ def test_constants():
     assert WINDOW_WEEKS == 13 and HORIZON_WEEKS == 13
     assert BASELINE_WEEKS == 13  # fixed; chosen on the dev origins in decision 0009
     assert MODULE_SWITCHES == ("per_week", False, 0.25)  # fixed; chosen on the dev origins in decision 0013
-    assert MODULE_LIFT_KINDS in tune.CANDIDATES  # a candidate of the tune command
+    assert MODULE_LIFT_KINDS == "four_pooled"  # fixed; chosen on the dev origins in decision 0015
+    model, intercept = MODULE_LIFT_SWITCHES[:2]
+    assert (model, None if model == "kinds" else intercept) in tune.CANDIDATES  # a candidate of the tune command
 
 
 def test_switch_constants_are_in_range():
