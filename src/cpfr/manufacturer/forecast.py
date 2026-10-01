@@ -68,7 +68,7 @@ BASELINE_WEEKS = 13
 LIFT_BASE = "per_week"  # "current" or "per_week"
 POST_PROMO = False
 LEVEL_WEIGHT = 0.25
-LIFT_KINDS = "two"  # "two", "four" or "four_pooled"
+LIFT_KINDS = "four_pooled"  # "two", "four" or "four_pooled"
 
 COLUMNS = ["upc", "week_end_date", "forecast_units", "baseline_units", "lift", "promo_planned"]
 SHARES = ["feature_share", "display_share", "tpr_share"]
