@@ -40,7 +40,7 @@ data/raw/transactions  ──cpfr.data.backtest.split──▶ (학습 구간, �
 | `agents/manufacturer/agent.py` | 제조사 담당자 에이전트의 ADK 실행 진입점 | `cpfr.manufacturer.agent` 에 의존 |
 | `cpfr.manufacturer.policy` | 제조사 반출 정책. `decide`(계획·출고 없이 판정)와 `compute`(범위 자르기) | 순수 함수. DataFrame 입력 |
 | `cpfr.manufacturer.audit` | 제조사 판정 한 건을 JSON 한 줄로 추가 | → `data/manufacturer/audit.jsonl` |
-| `cpfr.manufacturer.forecast` | 제조사 예측(출고 한 주 당긴 판매 대리값의 기준선(최근 수준 섞음) × 계획 판촉 세부 종류별 배수(전단+진열·진열만·전단만·가격 인하, 판촉 주마다 그때 기준선으로 재고, 자기 상품에 없는 종류는 자사 상품 전체의 같은 종류로 채움)). 순수 함수 | DataFrame 입력. responder·server 가 같은 함수를 부름 |
+| `cpfr.manufacturer.forecast` | 제조사 예측(출고 한 주 당긴 판매 대리값의 기준선(최근 수준 섞음) × 판촉 배수. 판촉 배수는 그 주 계획 값(진열·전단 비율, 할인율)의 로그 선형 식을 자사 상품 전체의 과거 판촉 주(그때 기준선으로 잰 비율)로 맞춰 내고, 주가 모자라면 계획 판촉 세부 종류별 배수(전단+진열·진열만·전단만·가격 인하, 자기 상품에 없는 종류는 자사 상품 전체의 같은 종류로 채움)로 대신함). 순수 함수 | DataFrame 입력. responder·server 가 같은 함수를 부름 |
 | `cpfr.manufacturer.responder` | 제조사 응대 에이전트. 도구 4개(자사 상품 목록, 계획, 출고, 예측), 판정 → 조회 → 감사 → 반환 | store, policy, forecast, audit 에 의존 |
 | `cpfr.manufacturer.server` | 제조사 응대 에이전트의 A2A 서버. 토큰 하나(이 유통사), 401 + 감사, 텍스트만 모델로, 완료/실패만. 합의 메시지는 모델 없이 수신 검사 → `data/manufacturer/consensus/` 저장 | responder, forecast, audit 에 의존. a2a-sdk + ADK Runner |
 | `cpfr.retailer.stockout` | 유통사 결품 추정(판매가 끊긴 뒤 1~4번째 빈 주의 매장 기준선 × 같은 주 변화율). 직원 쪽 전용 순수 함수, 응대 쪽은 import 하지 않음. 예측·반출에 아직 연결하지 않음 | 매장별 POS 프레임 입력 |

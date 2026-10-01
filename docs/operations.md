@@ -172,8 +172,9 @@ uv run python -m cpfr.evaluation.tune       # 앞 구간(2010 이전) 7개 시�
 uv run python -m cpfr.evaluation.backtest   # 종료 코드 0 채점 완료, 1 채점된 시점 없음, 2 입력 파일 없음
 ```
 
-- `tune` 은 제조사 `LIFT_KINDS` 후보 3개(`two`, `four`, `four_pooled`)마다 앞 구간 시점을 돌려(3 × 7 = 21번 실행) `data/evaluation/tune/summary.json` 에 후보별 성적(판촉 세부 종류별 포함), 고정해 둔 다른 상수 값(`fixed`), 고른 값(`chosen`)을 쓴다. 코드는 고치지 않는다. 고른 값은 사람이 `src/cpfr/manufacturer/forecast.py` 의 `LIFT_KINDS` 에 옮긴다. 실행마다 덮어쓰므로 이전 결과를 남기려면 먼저 `tune-<결정 번호>/` 로 복사한다(결정 0013 의 20개 후보 결과는 `data/evaluation/tune-0013/`).
+- `tune` 은 제조사 판촉 배수 후보 7개(`kinds` 와 연속 배수 식 3개 × 절편 2개)마다 앞 구간 시점을 돌려(7 × 7 = 49번 실행, 몇 분) `data/evaluation/tune/summary.json` 에 후보별 성적(판촉 세부 종류별, 식 칸·대체 칸 수 포함), 고정해 둔 다른 상수 값(`fixed`), 고른 값(`chosen`)을 쓴다. 식은 `kinds` 보다 앞 구간 제조사 WAPE 가 1%p 이상 낮을 때만 고른다. 코드는 고치지 않는다. 고른 값은 사람이 `src/cpfr/manufacturer/forecast.py` 의 `LIFT_MODEL`·`LIFT_INTERCEPT` 에 옮긴다. 실행마다 덮어쓰므로 이전 결과를 남기려면 먼저 `tune-<결정 번호>/` 로 복사한다(결정 0013 의 20개 후보는 `data/evaluation/tune-0013/`, 결정 0015 의 3개 후보는 `tune-0015/`).
 - 순서: 조정값을 바꿀 때는 이전 `tune/` 복사 → `tune` → 상수 고정 → 이전 `backtest/` 복사 → `backtest` 한 번 → (기준선이 바뀌었으면) `lift`(engineering-notes 체크리스트).
+- 판촉 계획 비율 누수 참고 실행(결정 0016): 저장소에 명령으로 두지 않는다. `docs/evaluation.md` 의 "다시 돌리기"에 있는 짧은 스크립트로 `LIFT_SHARE_STEP = 0.1` 을 실행 중에만 끼워 11개 시점을 돌리고 `data/evaluation/backtest-grid/summary.json` 에 쓴다.
 
 - 11개 시점을 차례로 돌아 1분 안쪽으로 끝난다. 표준 오류에 ADK 로그("Skipping missing token usage metadata…", "Dispatcher task…")가 시점마다 나오지만 정상이다.
 - 결과: `data/evaluation/backtest/cells.csv`(칸별 값), `summary.json`(지표, 표준 출력에도 같은 내용). 실행마다 덮어쓴다. 커밋하지 않는다.
