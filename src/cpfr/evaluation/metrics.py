@@ -1,7 +1,7 @@
-"""Evaluator-only scoring: origins, chain actuals, promo cells, WAPE/bias, shipment rounding.
+"""Evaluator-only scoring: origins, chain actuals, promo cells and kinds, WAPE/bias, shipment rounding.
 
-Pure functions over DataFrames. Actuals, naive and promo-cell labels are computed here only;
-organization code never sees them.
+Pure functions over DataFrames. Actuals, naive, promo-cell labels and promo kinds are computed here
+only; organization code never sees them.
 """
 
 from collections.abc import Sequence
@@ -17,6 +17,7 @@ MIN_HISTORY_DAYS = 84
 FORECASTS = ["retailer", "manufacturer", "consensus", "naive"]
 SOURCES = ["average", "manufacturer", "retailer"]
 KEY = ["upc", "week_end_date"]
+PROMO_KINDS = ["both", "display", "feature", "price", "none"]
 DEV_END = date(2010, 12, 31)  # origins on or before this date form the dev (tuning) period
 
 
@@ -61,6 +62,26 @@ def is_promo(promo_plan: pd.DataFrame, cells: pd.DataFrame) -> pd.Series:
     return pd.Series([k in promoted for k in keys], dtype=bool)
 
 
+def promo_kind(promo_plan: pd.DataFrame, cells: pd.DataFrame) -> pd.Series:
+    """Promo kind per cell, T = PROMO_THRESHOLD.
+
+    "none" when no plan row exists or its largest share is < T; otherwise "both" (feature and
+    display >= T), "display" (display only), "feature" (feature only), else "price".
+    Computed here, not imported from organization code; `!= "none"` always equals `is_promo`.
+    """
+    t = PROMO_THRESHOLD
+    plan = promo_plan[promo_plan[SHARES].max(axis=1) >= t]
+    feature = plan.feature_share >= t
+    display = plan.display_share >= t
+    kinds = [
+        "both" if f and d else "display" if d else "feature" if f else "price"
+        for f, d in zip(feature, display)
+    ]
+    kind_of = dict(zip(zip(plan.upc.astype(int), pd.to_datetime(plan.week_end_date)), kinds))
+    keys = zip(cells.upc.astype(int), pd.to_datetime(cells.week_end_date))
+    return pd.Series([kind_of.get(k, "none") for k in keys], dtype=object)
+
+
 def _ratio(num: float, den: float) -> float | None:
     return None if den == 0 else float(num / den)
 
@@ -76,12 +97,14 @@ def _group(cells: pd.DataFrame) -> dict:
 
 
 def score(cells: pd.DataFrame) -> dict:
-    """Pooled WAPE/bias of the four forecasts, overall and by promo, source, origin and period.
+    """Pooled WAPE/bias of the four forecasts, overall and by promo, source, origin, period and promo kind.
 
-    `cells` has the cells.csv columns with `promo` as bool and `as_of` as a YYYY-MM-DD string.
-    Period "dev" is as_of <= DEV_END, "test" the rest.
+    `cells` has the cells.csv columns with `promo` as bool, `promo_kind` as a PROMO_KINDS string and
+    `as_of` as a YYYY-MM-DD string. Period "dev" is as_of <= DEV_END, "test" the rest.
+    `by_promo_kind` is {kind: {overall, dev, test}} with every key present even when empty.
     """
     promo = cells.promo.astype(bool)
+    kind = cells["promo_kind"].astype(str)
     dev = cells.as_of.astype(str) <= DEV_END.isoformat()
     return {
         "overall": _group(cells),
@@ -89,6 +112,14 @@ def score(cells: pd.DataFrame) -> dict:
         "by_source": {s: _group(cells[cells.source == s]) for s in SOURCES},
         "by_origin": {str(k): _group(g) for k, g in cells.groupby("as_of", sort=True)},
         "by_period": {"dev": _group(cells[dev]), "test": _group(cells[~dev])},
+        "by_promo_kind": {
+            k: {
+                "overall": _group(cells[kind == k]),
+                "dev": _group(cells[(kind == k) & dev]),
+                "test": _group(cells[(kind == k) & ~dev]),
+            }
+            for k in PROMO_KINDS
+        },
     }
 
 

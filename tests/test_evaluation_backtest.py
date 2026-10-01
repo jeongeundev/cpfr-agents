@@ -21,10 +21,11 @@ KELLOGG = [1001, 1002]
 ORIGINS = ["2009-04-08", "2009-07-08"]
 
 COLUMNS = ["as_of", "upc", "week_end_date", "actual", "retailer", "manufacturer", "consensus", "naive",
-           "source", "flagged", "promo"]
+           "source", "flagged", "promo", "promo_kind"]
+KINDS = {"both", "display", "feature", "price", "none"}
 TOP_KEYS = {"created_at", "manufacturer", "horizon_weeks", "step_weeks", "origins", "scored_origins",
             "aborted_origins", "cells", "overall", "by_promo", "by_source", "by_origin", "by_period",
-            "shipment_rounding"}
+            "by_promo_kind", "shipment_rounding"}
 ORIGIN_KEYS = {"as_of", "status", "reason", "delivered", "cells"}
 FORECASTS = {"retailer", "manufacturer", "consensus", "naive"}
 GROUP_KEYS = {"cells"} | FORECASTS
@@ -141,6 +142,14 @@ def test_summary_group_shapes(run):
     assert summary["by_period"]["test"] == {"cells": 0, **{f: {"wape": None, "bias": None} for f in FORECASTS}}
     assert set(summary["shipment_rounding"]) == {"mean_units_per_week", "relative", "pairs"}
     assert summary["shipment_rounding"]["pairs"] > 0
+    assert set(summary["by_promo_kind"]) == KINDS
+    for v in summary["by_promo_kind"].values():
+        assert set(v) == {"overall", "dev", "test"}
+        assert all(set(g) == GROUP_KEYS for g in v.values())
+        assert v["dev"] == v["overall"]
+        assert v["test"]["cells"] == 0
+    assert sum(v["overall"]["cells"] for v in summary["by_promo_kind"].values()) == summary["cells"]
+    assert summary["by_promo_kind"]["none"]["overall"] == summary["by_promo"]["non_promo"]
 
 
 def test_cells_file_shape(run):
@@ -157,6 +166,8 @@ def test_cells_file_shape(run):
     }
     for r in rows:
         assert {r["flagged"], r["promo"]} <= {"true", "false"}
+        assert r["promo_kind"] in KINDS
+        assert (r["promo_kind"] != "none") == (r["promo"] == "true")
         assert r["source"] in {"average", "manufacturer", "retailer"}
         for col in ("upc", "actual", "naive"):
             int(r[col])

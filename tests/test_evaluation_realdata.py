@@ -48,6 +48,7 @@ def test_backtest_on_real_data(tmp_path, capsys):
     assert summary["cells"] == summary["scored_origins"] * 39
     assert set(summary["by_period"]) == {"dev", "test"}
     assert summary["by_period"]["dev"]["cells"] + summary["by_period"]["test"]["cells"] == summary["cells"]
+    assert set(summary["by_promo_kind"]) == {"both", "display", "feature", "price", "none"}
     lines = (tmp_path / "evaluation" / "backtest" / "cells.csv").read_text().splitlines()
     assert len(lines) == summary["cells"] + 1
     assert _org_files() == before
