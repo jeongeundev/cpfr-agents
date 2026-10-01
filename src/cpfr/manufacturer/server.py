@@ -375,6 +375,9 @@ class ResponderExecutor(AgentExecutor):
             parsed = _parse_consensus(msg)
         except (ValueError, TypeError):
             raise _Refused("invalid_request") from None
+        # A stored run is judged before any content check; _store_consensus still guards races.
+        if (consensus_dir(self._data_dir) / f"{parsed['run_id']}.json").exists():
+            raise _Refused("duplicate_run")
         own = {int(u) for u in self._store.products().upc}
         seen = [c["upc"] for c in parsed["cells"]] + [e["upc"] for e in parsed["retailer_evidence"]]
         if not set(seen) <= own:
