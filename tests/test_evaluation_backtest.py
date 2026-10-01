@@ -25,7 +25,7 @@ COLUMNS = ["as_of", "upc", "week_end_date", "actual", "retailer", "manufacturer"
 KINDS = {"both", "display", "feature", "price", "none"}
 TOP_KEYS = {"created_at", "manufacturer", "horizon_weeks", "step_weeks", "origins", "scored_origins",
             "aborted_origins", "cells", "overall", "by_promo", "by_source", "by_origin", "by_period",
-            "by_promo_kind", "shipment_rounding"}
+            "by_promo_kind", "shipment_rounding", "lift_sources"}
 ORIGIN_KEYS = {"as_of", "status", "reason", "delivered", "cells"}
 FORECASTS = {"retailer", "manufacturer", "consensus", "naive"}
 GROUP_KEYS = {"cells"} | FORECASTS
@@ -152,6 +152,16 @@ def test_summary_group_shapes(run):
     assert summary["by_promo_kind"]["none"]["overall"] == summary["by_promo"]["non_promo"]
 
 
+def test_lift_sources_counts_the_promotion_cells(run):
+    _, _, [(_, text, summary), _] = run
+    rows = list(csv.DictReader(text.splitlines()))
+    promo = sum(r["promo_kind"] != "none" for r in rows)
+    assert promo == 2  # 1001 at weeks 30 and 36 of the completed origin
+    # display is 0 in every week, so no continuous-lift fit has full rank under any LIFT_MODEL:
+    # every promotion cell takes the kinds lift.
+    assert summary["lift_sources"] == {"regression": 0, "kinds": promo}
+
+
 def test_cells_file_shape(run):
     data_dir, _, [(_, text, summary), _] = run
     rows = list(csv.DictReader(text.splitlines()))
@@ -202,6 +212,7 @@ def test_every_origin_aborted_exits_1_and_still_writes(tmp_path):
         ("aborted", "incomplete_forecast", None, 0)
     ] * 2
     assert (summary["scored_origins"], summary["aborted_origins"], summary["cells"]) == (0, 2, 0)
+    assert summary["lift_sources"] == {"regression": 0, "kinds": 0}
     assert summary["by_origin"] == {}
     for g in [summary["overall"], *summary["by_promo"].values(), *summary["by_source"].values()]:
         assert g["cells"] == 0 and all(g[f] == {"wape": None, "bias": None} for f in FORECASTS)

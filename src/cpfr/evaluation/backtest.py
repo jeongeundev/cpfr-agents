@@ -2,8 +2,11 @@
 
 `python -m cpfr.evaluation.backtest [data_dir]` writes <data_dir>/evaluation/backtest/{cells.csv,
 summary.json} and prints the summary. cells.csv carries per-cell `promo` and `promo_kind`; the
-summary holds the `score` groups, `by_promo_kind` included. Exit 0 when at least one origin is
-scored, 1 when none is, 2 when an input file is missing. Only chain-level cell values and aggregates are written.
+summary holds the `score` groups, `by_promo_kind` included, and `lift_sources`: how many scored
+promotion cells took the manufacturer's continuous-lift fit ("regression") or the kinds lift
+("kinds"), counted by calling the manufacturer's `lift_sources` per origin on the whole shipment and
+plan files. Exit 0 when at least one origin is scored, 1 when none is, 2 when an input file is
+missing. Only chain-level cell values and aggregates are written.
 """
 
 import datetime as dt
@@ -24,6 +27,7 @@ from cpfr.evaluation.metrics import (
     shipment_rounding,
 )
 from cpfr.evaluation.runner import MANUFACTURER, MANUFACTURER_FILES, run_origin
+from cpfr.manufacturer.forecast import lift_sources
 from cpfr.retailer.forecast import HORIZON_WEEKS
 
 STEP_WEEKS = STEP_DAYS // 7
@@ -50,6 +54,24 @@ def _cells(results: list[dict], pos: pd.DataFrame, kellogg: list[int], plan: pd.
     cells["promo"] = is_promo(plan, cells)
     cells["promo_kind"] = promo_kind(plan, cells)
     return cells[COLUMNS]
+
+
+def _lift_counts(cells: pd.DataFrame, shipments: pd.DataFrame, plan: pd.DataFrame, kellogg: list[int]) -> dict:
+    """{"regression": n, "kinds": n} over the promotion cells (promo_kind != "none").
+
+    Per origin, `lift_sources` runs on every shipment and plan row with that as_of and the KELLOGG
+    UPCs, under whatever manufacturer constants are in place when this is called.
+    """
+    counts = {"regression": 0, "kinds": 0}
+    promo = cells[cells.promo_kind != "none"]
+    for as_of, group in promo.groupby("as_of", sort=True):
+        sources = lift_sources(shipments, plan, kellogg, dt.date.fromisoformat(str(as_of)))
+        keys = pd.DataFrame({"upc": group.upc.astype("int64").values,
+                             "week_end_date": pd.to_datetime(group.week_end_date).values})
+        found = keys.merge(sources, on=["upc", "week_end_date"], how="left").lift_source
+        for name in counts:
+            counts[name] += int((found == name).sum())
+    return counts
 
 
 def _write_csv(cells: pd.DataFrame, path: Path) -> None:
@@ -103,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
         "cells": len(cells),
         **score(cells),
         "shipment_rounding": shipment_rounding(shipments, actuals(pos, kellogg)),
+        "lift_sources": _lift_counts(cells, shipments, plan, kellogg),
     }
 
     out = data_dir / "evaluation" / "backtest"
