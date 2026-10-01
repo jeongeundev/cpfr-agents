@@ -33,7 +33,7 @@
 - `forecast_weekly` 응대 도구는 예측 입력을 요청 기간·상품과 무관하게 자사 상품 전체로 읽는다(`store.shipments(자사 전체)` 기본 범위, `store.promo_plan(자사 전체)` 전 기간). 예측은 요청 상품(`upcs`)만 내고, 기간 자르기는 `policy.compute` 에서만 한다. 판촉 직후 비율의 전체 대체가 입력 `shipments` 의 모든 상품을 모으므로, 입력을 요청 상품으로 좁히면 같은 상품이 요청 조합에 따라 다른 값이 된다. 서버 수신 검사의 재계산(자사 전체 UPC, 같은 입력)과 칸마다 같은 값이어야 한다.
 - `forecast.forecast` 는 순수 함수이고, 판매 주(출고 주 − 7일)가 유효 기준 주 이하인 출고만 쓴다. 그 주 기준선(`per_week`)·판촉 직후 비율·전체 대체도 같다. 모든 행에서 `forecast_units = baseline_units × lift`, `promo_planned` 는 그 주 계획 종류가 판촉일 때만 참이다(판촉 직후 주는 거짓).
 - 합의 조각(`kind == "cpfr.consensus.v1"` 인 데이터 조각)이 있는 메시지는 모델에 닿지 않는다. 조각이 그것 하나뿐인 새 작업만 수신 검사로 가고, 섞였거나 후속 메시지면 `invalid_request` 거부다. 합의 조각이 없는 메시지는 기존대로 텍스트만 모델로 간다(`test_only_text_parts_reach_the_model` 이 고정).
-- 수신 경로는 처리마다 `consensus_receive` 감사 줄을 정확히 하나 쓰고, 응답 artifact 는 `consensus_receipt` 하나(`policy_results` 없음)다. 저장은 배타적 생성이라 같은 실행 번호는 `duplicate_run`. 예상 밖 오류(저장소를 못 읽음, 감사 실패)는 영수증 없이 실패로 끝나고, 허용 줄을 못 쓰면 저장한 파일을 지운다.
+- 수신 경로는 처리마다 `consensus_receive` 감사 줄을 정확히 하나 쓰고, 응답 artifact 는 `consensus_receipt` 하나(`policy_results` 없음)다. 같은 실행 번호의 기록이 있으면 형식 검사 바로 뒤에 `duplicate_run` 이다(내용 검사보다 먼저 — 유통사 재전송이 제조사 기준 주·데이터가 바뀐 뒤에도 "이미 받음"을 확인하게). 저장의 배타적 생성은 경쟁 대비로 남아 있다. 예상 밖 오류(저장소를 못 읽음, 감사 실패)는 영수증 없이 실패로 끝나고, 허용 줄을 못 쓰면 저장한 파일을 지운다.
 - 응대 요청 도구 반환은 항상 `decision, reason, rows` 세 키다. 감사 기록 실패는 예외다.
 - 서버 토큰 파일은 항목이 정확히 하나다. 요청 메시지의 텍스트 조각만 모델에 간다. 합의 조각이 없는 메시지의 응답 작업에는 `policy_results` artifact 가 하나 있고, 인자는 정규화해 싣는다(유통사 담당자 도구가 칸마다 재검사한다).
 - `ask_retailer` 는 날짜가 유효 기준 주보다 늦으면 보내지 않는다.

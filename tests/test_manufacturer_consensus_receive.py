@@ -335,6 +335,60 @@ def test_duplicate_run_is_denied_and_not_overwritten(app, model, data_dir):
     assert model.requests == []
 
 
+def _resend_after_stored(app, data_dir, break_):
+    """Store one valid run, then send a copy with the same run_id broken by `break_`."""
+    msg = _message(data_dir)
+    again = copy.deepcopy(msg)
+    break_(again)
+
+    async def body():
+        async with Client(app) as c:
+            return [await c.task(None, extra_parts=[{"data": m}]) for m in (msg, again)]
+
+    first, second = _run(body)
+    assert first["status"]["state"] == "TASK_STATE_COMPLETED"
+    return msg, second
+
+
+def _break_other_upc(m):
+    m["cells"][0]["upc"] = 2001
+
+
+def _break_as_of(m):
+    m["as_of"] = "2011-01-19"
+
+
+def _break_cell_set(m):
+    m["cells"].pop()
+
+
+def _break_forecast(m):
+    m["cells"][5]["manufacturer_forecast"] *= 1.001
+
+
+@pytest.mark.parametrize("break_", [_break_other_upc, _break_as_of, _break_cell_set, _break_forecast],
+                         ids=["not_own_product", "as_of_mismatch", "cell_set", "forecast_mismatch"])
+def test_duplicate_run_is_judged_before_content_checks(app, model, data_dir, break_):
+    msg, second = _resend_after_stored(app, data_dir, break_)
+    [path] = _saved(data_dir)
+    before = path.read_bytes()
+    assert second["status"]["state"] == "TASK_STATE_FAILED"
+    assert _receipt(second) == {"run_id": msg["run_id"], "decision": "deny", "reason": "duplicate_run"}
+    assert [(l["decision"], l["reason"]) for l in _audit(data_dir)] == [("allow", "ok"), ("deny", "duplicate_run")]
+    assert path.read_bytes() == before
+    assert json.loads(before)["cells"] == msg["cells"]
+    assert model.requests == []
+
+
+def test_malformed_message_reusing_stored_run_id_is_invalid_request(app, model, data_dir):
+    msg, second = _resend_after_stored(app, data_dir, MUTATIONS["extra-top"])
+    [path] = _saved(data_dir)
+    assert _receipt(second) == {"run_id": msg["run_id"], "decision": "deny", "reason": "invalid_request"}
+    assert [(l["decision"], l["reason"]) for l in _audit(data_dir)] == [("allow", "ok"), ("deny", "invalid_request")]
+    assert json.loads(path.read_text())["cells"] == msg["cells"]
+    assert model.requests == []
+
+
 # --- routing ---------------------------------------------------------------------------------
 
 

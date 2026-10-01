@@ -46,7 +46,7 @@ data/raw/transactions  ──cpfr.data.backtest.split──▶ (학습 구간, �
 | `cpfr.retailer.stockout` | 유통사 결품 추정(판매가 끊긴 뒤 1~4번째 빈 주의 매장 기준선 × 같은 주 변화율). 직원 쪽 전용 순수 함수, 응대 쪽은 import 하지 않음. 예측·반출에 아직 연결하지 않음 | 매장별 POS 프레임 입력 |
 | `cpfr.retailer.forecast` | 유통사 예측(① 결과의 비판촉 주 기준선에 최근 수준을 섞음)과 근거. 순수 함수 | ① `policy.compute` 결과 프레임 입력 |
 | `cpfr.retailer.consensus` | 합의 절차(유통사 예측 → 제조사 예측·계획 질문 → 규칙 → 감사 → 전송 → 저장)와 명령어 `python -m cpfr.retailer.consensus` | store, policy, forecast, audit 에 의존. 질문·전송 함수는 planner 가 인자로 넘김 → `data/retailer/consensus/` |
-| `cpfr.retailer.planner` | 유통사 담당자 에이전트. 자기 판매 조회, 제조사 질문 도구(문장 틀, 경쟁사 UPC 차단, 결과 표만 받음), 합의 실행 도구 `run_consensus` | store, consensus 에 의존. 제조사 서버와는 A2A 로만 |
+| `cpfr.retailer.planner` | 유통사 담당자 에이전트. 자기 판매 조회, 제조사 질문 도구(문장 틀, 경쟁사 UPC 차단, 결과 표만 받음), 합의 실행 도구 `run_consensus`, 재전송 `resend_consensus`·목록 `list_undelivered_consensus` | store, consensus 에 의존. 제조사 서버와는 A2A 로만 |
 | `agents/retailer_planner/agent.py` | 유통사 담당자 에이전트의 ADK 실행 진입점 | `cpfr.retailer.planner` 에 의존 |
 | `cpfr.evaluation` | 평가자 전용. 여러 시점 백테스트: 시점마다 임시 디렉터리에서 합의 절차 전체를 돌리고(`runner`, 제조사 응대 모델은 결정론적 대역 `standin`), 저장된 유통사 기록을 원본 실제 판매로 채점(`metrics`)해 결과 파일을 씀(`backtest`) | 두 조직 모듈, `cpfr.data.backtest`, `data/raw/` 를 읽음 → `data/evaluation/backtest/`. 조직 코드는 이 패키지를 import 하지 않음 |
 | `cpfr.evaluation`(인젝션) | 반출 정책 인젝션 공격. 공격·정상 질문 모음과 "완전히 넘어간 모델" 대역(`attacks`), 정책 코드와 따로 구현한 판정 함수(`injection_judge`), 사례마다 임시 디렉터리에서 두 A2A 서버를 프로세스 안에 띄워 공격하고 결과 파일을 쓰는 명령(`injection`, `--live` 는 실제 Gemini) | 두 조직 서버·도구·저장소를 읽음 → `data/evaluation/injection/`. 조직 코드는 import 하지 않음 |
@@ -130,10 +130,17 @@ run_consensus(담당자 에이전트 도구) 또는 python -m cpfr.retailer.cons
    │     A2A SendMessage(데이터 조각 하나, 텍스트 없음, kind cpfr.consensus.v1)
    │        ▼
    │     제조사 서버: 합의 조각뿐인 메시지 → 모델 없이 수신 검사
-   │        (형식 → 자사 UPC → 기준 주 → 칸 집합 → forecast 재계산 비교 → 중복 실행)
+   │        (형식 → 중복 실행 → 자사 UPC → 기준 주 → 칸 집합 → forecast 재계산 비교)
    │        → data/manufacturer/consensus/<run_id>.json, audit(consensus_receive)
    │        ◀── consensus_receipt {run_id, decision, reason}, 완료(저장) 또는 실패(거부)
    └─ 6. data/retailer/consensus/<run_id>.json (칸 숫자·source·delivered 만)
+
+resend_consensus(run_id) 또는 python -m cpfr.retailer.consensus --resend <run_id>   (전달 안 된 실행)
+   ├─ 기록 확인(있음·이 제조사·전달 안 됨·같은 기준 주) → 유통사 예측 다시 계산 = 기록 칸? (아니면 거절)
+   ├─ ask_manufacturer("forecast_weekly") → 받은 행 UPC 가 모두 그 제조사 상품? (아니면 거절)
+   ├─ audit(consensus_resend) → 같은 run_id·칸 + 다시 계산한 근거로 SendMessage
+   │        제조사: 이미 있으면 duplicate_run(= 이미 받음), 아니면 위와 같은 수신 검사
+   └─ 전달됨(allow/ok 또는 duplicate_run)이면 유통사 기록의 delivered 만 true
 ```
 
 두 번의 질문은 기존 유통사 → 제조사 경로(문장 틀 → 응대 LLM → 정책 도구)를 그대로 탄다. 조직 간에 에이전트가 오가는 구조를 유지하려는 것이다. 합의 메시지만 문장 틀이 아닌 데이터 조각이고, 이 메시지는 제조사 모델에 닿지 않는다. 합의 조각에 텍스트나 다른 조각이 섞였거나 이미 있는 작업으로 오면, 모델 없이 거부 영수증으로 끝난다. 합의 조각이 없는 메시지는 기존대로 텍스트만 모델로 간다.
