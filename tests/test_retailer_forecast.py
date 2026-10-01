@@ -3,7 +3,6 @@
 import pandas as pd
 import pytest
 
-from cpfr.evaluation.tune import LEVEL_WEIGHTS
 from cpfr.retailer import forecast as fc
 from cpfr.retailer import policy
 from cpfr.retailer.store import RetailerStore
@@ -46,7 +45,7 @@ def test_constants():
     assert fc.WINDOW_WEEKS == 13
     assert fc.HORIZON_WEEKS == 13
     assert fc.BASELINE_WEEKS == 13  # fixed; chosen on the dev origins in decision 0009
-    assert MODULE_LEVEL_WEIGHT in LEVEL_WEIGHTS  # a point of the tune grid
+    assert MODULE_LEVEL_WEIGHT == 0.5  # fixed; chosen on the dev origins in decision 0013
 
 
 def test_baseline_excludes_promo_weeks():

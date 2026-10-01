@@ -5,7 +5,7 @@ import datetime as dt
 import pandas as pd
 import pytest
 
-from cpfr.evaluation.tune import CANDIDATES
+from cpfr.evaluation import tune
 from cpfr.manufacturer import forecast as fc
 from cpfr.manufacturer.forecast import (
     BASELINE_WEEKS,
@@ -20,6 +20,7 @@ WEEK = dt.timedelta(days=7)
 COLUMNS = ["upc", "week_end_date", "forecast_units", "baseline_units", "lift", "promo_planned"]
 FUTURE = [AS_OF + k * WEEK for k in range(1, 14)]
 MODULE_SWITCHES = (fc.LIFT_BASE, fc.POST_PROMO, fc.LEVEL_WEIGHT)  # read before any test pins them
+MODULE_LIFT_KINDS = fc.LIFT_KINDS
 
 
 def window_weeks():
@@ -68,7 +69,8 @@ def test_constants():
     assert PROMO_THRESHOLD == 0.5
     assert WINDOW_WEEKS == 13 and HORIZON_WEEKS == 13
     assert BASELINE_WEEKS == 13  # fixed; chosen on the dev origins in decision 0009
-    assert MODULE_SWITCHES in CANDIDATES  # the switches hold a point of the tune grid
+    assert MODULE_SWITCHES == ("per_week", False, 0.25)  # fixed; chosen on the dev origins in decision 0013
+    assert MODULE_LIFT_KINDS in tune.CANDIDATES  # a candidate of the tune command
 
 
 def test_switch_constants_are_in_range():
