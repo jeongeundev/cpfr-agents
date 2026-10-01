@@ -343,6 +343,43 @@ def test_responder_and_receive_check_agree_under_a_regression_lift(mixed_dir, mo
     assert json.loads(m_path.read_text())["cells"] == out["cells"]
 
 
+@pytest.mark.parametrize(
+    ("switch", "value", "price_forecast", "price_source"),
+    [("LIFT_PRICE", "kinds", 720.0, "price"), ("LIFT_SMEAR", True, 480.0, "regression"),
+     ("LIFT_HALF_LIFE_WEEKS", 52, 480.0, "regression")],
+)
+def test_responder_and_receive_check_agree_under_the_fit_switches(
+    mixed_dir, monkeypatch, switch, value, price_forecast, price_source
+):
+    # The regression lift setup above with one fit switch on. The fit is exact, so the smear is 1 and the
+    # weights move nothing. 1001's planned price week FUTURE[4] (display 0) is fitted at 2 (480); with
+    # LIFT_PRICE "kinds" it takes the "two" lift of a UPC without past price weeks: median(2, 4) = 3 (720).
+    add_display_week(mixed_dir)
+    monkeypatch.setattr(m_forecast, "LIFT_MODEL", "display")
+    monkeypatch.setattr(m_forecast, "LIFT_INTERCEPT", "pooled")
+    monkeypatch.setattr(m_forecast, "LIFT_MIN_WEEKS_PER_COEF", 1)
+    monkeypatch.setattr(m_forecast, "LIFT_PRICE", "regression")
+    monkeypatch.setattr(m_forecast, "LIFT_SMEAR", False)
+    monkeypatch.setattr(m_forecast, "LIFT_HALF_LIFE_WEEKS", None)
+    monkeypatch.setattr(m_forecast, switch, value)
+
+    out = run_consensus(mixed_dir, ScriptedLlm(script=[answer_template, "forecast sent", answer_template, "plan sent"]))
+    assert (out["status"], out["reason"], out["delivered"]) == ("completed", "ok", True)
+    cells = {(c["upc"], c["week_end_date"]): c for c in out["cells"]}
+    assert cells[(1001, FUTURE[1])]["manufacturer_forecast"] == pytest.approx(480.0, rel=1e-9)
+    assert cells[(1001, FUTURE[4])]["manufacturer_forecast"] == pytest.approx(price_forecast, rel=1e-9)
+    assert cells[(1002, FUTURE[2])]["manufacturer_forecast"] == pytest.approx(336 * 2 ** (1 + 0.6 / 0.7), rel=1e-9)
+    ships = pd.read_parquet(mixed_dir / "manufacturer" / "shipments.parquet")
+    plan = pd.read_parquet(mixed_dir / "manufacturer" / "promo_plan.parquet")
+    sources = m_forecast.lift_sources(ships, plan, OWN, EFFECTIVE)
+    by_cell = {(u, w.date().isoformat()): v for u, w, v in sources.itertuples(index=False)}
+    assert by_cell[(1001, FUTURE[4])] == price_source
+    assert by_cell[(1001, FUTURE[1])] == by_cell[(1002, FUTURE[2])] == "regression"
+    assert _lines(m_audit.audit_path(mixed_dir))[-1]["reason"] == "ok"
+    [m_path] = _saved(mixed_dir / "manufacturer" / "consensus")
+    assert json.loads(m_path.read_text())["cells"] == out["cells"]
+
+
 def test_no_flagged_cells_skips_the_plan_question(quiet_dir):
     manufacturer = ScriptedLlm(script=[answer_template, "forecast sent"])
     out = run_consensus(quiet_dir, manufacturer)

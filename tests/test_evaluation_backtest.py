@@ -159,7 +159,7 @@ def test_lift_sources_counts_the_promotion_cells(run):
     assert promo == 2  # 1001 at weeks 30 and 36 of the completed origin
     # display is 0 in every week, so no continuous-lift fit has full rank under any LIFT_MODEL:
     # every promotion cell takes the kinds lift.
-    assert summary["lift_sources"] == {"regression": 0, "kinds": promo}
+    assert summary["lift_sources"] == {"regression": 0, "kinds": promo, "price": 0}
 
 
 def test_cells_file_shape(run):
@@ -212,7 +212,7 @@ def test_every_origin_aborted_exits_1_and_still_writes(tmp_path):
         ("aborted", "incomplete_forecast", None, 0)
     ] * 2
     assert (summary["scored_origins"], summary["aborted_origins"], summary["cells"]) == (0, 2, 0)
-    assert summary["lift_sources"] == {"regression": 0, "kinds": 0}
+    assert summary["lift_sources"] == {"regression": 0, "kinds": 0, "price": 0}
     assert summary["by_origin"] == {}
     for g in [summary["overall"], *summary["by_promo"].values(), *summary["by_source"].values()]:
         assert g["cells"] == 0 and all(g[f] == {"wape": None, "bias": None} for f in FORECASTS)

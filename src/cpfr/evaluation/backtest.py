@@ -3,9 +3,9 @@
 `python -m cpfr.evaluation.backtest [data_dir]` writes <data_dir>/evaluation/backtest/{cells.csv,
 summary.json} and prints the summary. cells.csv carries per-cell `promo` and `promo_kind`; the
 summary holds the `score` groups, `by_promo_kind` included, and `lift_sources`: how many scored
-promotion cells took the manufacturer's continuous-lift fit ("regression") or the kinds lift
-("kinds"), counted by calling the manufacturer's `lift_sources` per origin on the whole shipment and
-plan files. Exit 0 when at least one origin is scored, 1 when none is, 2 when an input file is
+promotion cells took the manufacturer's continuous-lift fit ("regression"), the kinds lift ("kinds")
+or the kinds lift for a price week under LIFT_PRICE "kinds" ("price"), counted by calling the
+manufacturer's `lift_sources` per origin on the whole shipment and plan files. Exit 0 when at least one origin is scored, 1 when none is, 2 when an input file is
 missing. Only chain-level cell values and aggregates are written.
 """
 
@@ -57,12 +57,12 @@ def _cells(results: list[dict], pos: pd.DataFrame, kellogg: list[int], plan: pd.
 
 
 def _lift_counts(cells: pd.DataFrame, shipments: pd.DataFrame, plan: pd.DataFrame, kellogg: list[int]) -> dict:
-    """{"regression": n, "kinds": n} over the promotion cells (promo_kind != "none").
+    """{"regression": n, "kinds": n, "price": n} over the promotion cells (promo_kind != "none").
 
     Per origin, `lift_sources` runs on every shipment and plan row with that as_of and the KELLOGG
     UPCs, under whatever manufacturer constants are in place when this is called.
     """
-    counts = {"regression": 0, "kinds": 0}
+    counts = {"regression": 0, "kinds": 0, "price": 0}
     promo = cells[cells.promo_kind != "none"]
     for as_of, group in promo.groupby("as_of", sort=True):
         sources = lift_sources(shipments, plan, kellogg, dt.date.fromisoformat(str(as_of)))

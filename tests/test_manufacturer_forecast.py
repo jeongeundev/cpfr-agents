@@ -22,6 +22,7 @@ FUTURE = [AS_OF + k * WEEK for k in range(1, 14)]
 MODULE_SWITCHES = (fc.LIFT_BASE, fc.POST_PROMO, fc.LEVEL_WEIGHT)  # read before any test pins them
 MODULE_LIFT_KINDS = fc.LIFT_KINDS
 MODULE_LIFT_SWITCHES = (fc.LIFT_MODEL, fc.LIFT_INTERCEPT, fc.LIFT_MIN_WEEKS_PER_COEF, fc.LIFT_SHARE_STEP)
+MODULE_FIT_SWITCHES = (fc.LIFT_PRICE, fc.LIFT_SMEAR, fc.LIFT_HALF_LIFE_WEEKS)
 
 
 def window_weeks():
@@ -60,6 +61,14 @@ def current_model(monkeypatch):
     pin(monkeypatch)
     monkeypatch.setattr(fc, "LIFT_KINDS", "two")
     monkeypatch.setattr(fc, "LIFT_MODEL", "kinds")
+    fit_switch(monkeypatch)
+
+
+def fit_switch(monkeypatch, price="regression", smear=False, half_life=None):
+    """Set LIFT_PRICE, LIFT_SMEAR and LIFT_HALF_LIFE_WEEKS; the defaults are the model of decision 0016."""
+    monkeypatch.setattr(fc, "LIFT_PRICE", price)
+    monkeypatch.setattr(fc, "LIFT_SMEAR", smear)
+    monkeypatch.setattr(fc, "LIFT_HALF_LIFE_WEEKS", half_life)
 
 
 def one(frame, week):
@@ -73,8 +82,8 @@ def test_constants():
     assert BASELINE_WEEKS == 13  # fixed; chosen on the dev origins in decision 0009
     assert MODULE_SWITCHES == ("per_week", False, 0.25)  # fixed; chosen on the dev origins in decision 0013
     assert MODULE_LIFT_KINDS == "four_pooled"  # fixed; chosen on the dev origins in decision 0015
-    model, intercept = MODULE_LIFT_SWITCHES[:2]
-    assert (model, None if model == "kinds" else intercept) in tune.CANDIDATES  # a candidate of the tune command
+    switches = {"LIFT_PRICE": fc.LIFT_PRICE, "LIFT_SMEAR": fc.LIFT_SMEAR, "LIFT_HALF_LIFE_WEEKS": fc.LIFT_HALF_LIFE_WEEKS}
+    assert switches in [swap for _, swap in tune.CANDIDATES]  # a candidate of the tune command
 
 
 def test_switch_constants_are_in_range():
@@ -1031,3 +1040,214 @@ def test_lift_sources_without_rows_and_with_post_promotion_weeks(monkeypatch):
     sources = fc.lift_sources(s, p, [1001], AS_OF)
     assert one(got, FUTURE[1])["lift"] == 1.375
     assert sources.lift_source.tolist() == ["kinds"] + ["none"] * 12  # two fit weeks: no fit
+
+
+# --- LIFT_PRICE, LIFT_SMEAR, LIFT_HALF_LIFE_WEEKS: switches of the continuous lift -----------------
+
+
+def test_module_fit_switches_are_the_0016_model():
+    assert MODULE_FIT_SWITCHES == ("regression", False, None)
+
+
+def cells(frame, column):
+    return {(u, w.date()): v for u, w, v in frame[["upc", "week_end_date", column]].itertuples(index=False)}
+
+
+def test_price_kinds_takes_the_kinds_lift_on_price_weeks_only(monkeypatch):
+    model = "display_feature_discount"
+    s, p = regression_inputs(model)  # FUTURE[2] is a price week for every UPC
+    switch(monkeypatch, model)
+    fitted = forecast(s, p, ALL, AS_OF)
+    fit_switch(monkeypatch, price="kinds")
+    got = forecast(s, p, ALL, AS_OF)
+    assert_product_rule(got)
+    # 1001's past ratios 4, 16, 8, 32, 8, 32, 8, 32 have no price week: "two" takes their median 12.
+    # 1002 doubles every ratio: 24. 1003 has no promotion history: 1.
+    for upc, lift in ((1001, 12.0), (1002, 24.0), (1003, 1.0)):
+        assert one(got[got.upc == upc], FUTURE[2])["lift"] == lift
+    # The fit is unchanged: the other promotion weeks keep the fitted lift of the pooled plane.
+    for week in FUTURE[:2]:
+        for upc in ALL:
+            assert one(got[got.upc == upc], week)["lift"] == pytest.approx(expected_lift(model, 1.5, week), rel=1e-9)
+    price_week = got.week_end_date == pd.Timestamp(FUTURE[2])
+    pd.testing.assert_frame_equal(got[~price_week], fitted[~price_week])
+    sources = fc.lift_sources(s, p, ALL, AS_OF)
+    assert set(sources[price_week].lift_source) == {"price"}
+    assert set(sources[~price_week].lift_source) == {"regression", "none"}
+
+
+def test_price_kinds_source_conditions(monkeypatch):
+    s, p = regression_inputs("display")
+    # Without a usable fit the price week still says "price"; the strong weeks say "kinds".
+    switch(monkeypatch, "display", min_weeks=100)
+    fit_switch(monkeypatch, price="kinds")
+    by_cell = cells(fc.lift_sources(s, p, ALL, AS_OF), "lift_source")
+    assert [by_cell[(1001, w)] for w in FUTURE[:4]] == ["kinds", "kinds", "price", "none"]
+    # LIFT_PRICE "regression": the price week is fitted like any other.
+    switch(monkeypatch, "display")
+    fit_switch(monkeypatch)
+    by_cell = cells(fc.lift_sources(s, p, ALL, AS_OF), "lift_source")
+    assert [by_cell[(1001, w)] for w in FUTURE[:4]] == ["regression"] * 3 + ["none"]
+    # LIFT_MODEL "kinds": every promotion week is "kinds", whatever LIFT_PRICE is.
+    switch(monkeypatch, "kinds")
+    fit_switch(monkeypatch, price="kinds")
+    by_cell = cells(fc.lift_sources(s, p, ALL, AS_OF), "lift_source")
+    assert [by_cell[(1001, w)] for w in FUTURE[:4]] == ["kinds"] * 3 + ["none"]
+
+
+def smear_inputs():
+    """Display-only fit data, one week each: display 0.5 at ago(20..22) with ratios 8, 2, 2 and display
+    1.0 at ago(23..25) with ratio 8. The plain baseline is 10. Plan: FUTURE[0..2] at display 1.0, 0.75
+    and 0.5. The fit ratio range is [2, 8].
+    """
+    proxies, rows = {ago(k): 10 for k in range(13)}, {}
+    for k, d, ratio in ((20, 0.5, 8), (21, 0.5, 2), (22, 0.5, 2), (23, 1.0, 8), (24, 1.0, 8), (25, 1.0, 8)):
+        proxies[ago(k)] = 10 * ratio
+        rows[ago(k)] = (0.0, d, 0.0, 0.1)
+    future = {FUTURE[0]: (0.0, 1.0, 0.0, 0.1), FUTURE[1]: (0.0, 0.75, 0.0, 0.1), FUTURE[2]: (0.0, 0.5, 0.0, 0.1)}
+    return ships(proxies), plan4(rows | future)
+
+
+def test_smear_multiplies_the_fitted_lift_then_clamps(monkeypatch):
+    s, p = smear_inputs()
+    switch(monkeypatch, "display")
+    plain = forecast(s, p, [1001], AS_OF)
+    # Two display values and two coefficients: the fit goes through each group's mean log2 ratio,
+    # 5/3 at 0.5 and 3 at 1.0. Log2 residuals: 4/3, -2/3, -2/3 and 0, 0, 0.
+    assert [one(plain, w)["lift"] for w in FUTURE[:3]] == pytest.approx([8.0, 2 ** (7 / 3), 2 ** (5 / 3)], rel=1e-9)
+    fit_switch(monkeypatch, smear=True)
+    got = forecast(s, p, [1001], AS_OF)
+    assert_product_rule(got)
+    smear = (2 ** (4 / 3) + 2 * 2 ** (-2 / 3) + 3) / 6  # mean of exp(residual), about 1.13
+    assert one(got, FUTURE[0])["lift"] == 8.0  # 8 x 1.13 clamped to the largest fit ratio
+    assert one(got, FUTURE[1])["lift"] == pytest.approx(2 ** (7 / 3) * smear, rel=1e-9)
+    assert one(got, FUTURE[2])["lift"] == pytest.approx(2 ** (5 / 3) * smear, rel=1e-9)
+    assert fc.lift_sources(s, p, [1001], AS_OF).lift_source.tolist() == ["regression"] * 3 + ["none"] * 10
+
+
+def test_smear_is_not_applied_to_fallback_weeks(monkeypatch):
+    model = "display_feature_discount"
+    s, p = regression_inputs(model)
+    hit = (p.upc == 1001) & (p.week_end_date == pd.Timestamp(FUTURE[0]))
+    p.loc[hit, "avg_discount"] = float("nan")  # that week alone takes the kinds lift
+    switch(monkeypatch, "kinds")
+    kinds = forecast(s, p, ALL, AS_OF)
+    switch(monkeypatch, model, "per_upc")
+    fit_switch(monkeypatch, smear=True)
+    got = forecast(s, p, ALL, AS_OF)
+    assert one(got[got.upc == 1001], FUTURE[0])["lift"] == one(kinds[kinds.upc == 1001], FUTURE[0])["lift"]
+    # 1003 has no fit week under "per_upc": every row equals the kinds forecast.
+    pd.testing.assert_frame_equal(
+        got[got.upc == 1003].reset_index(drop=True), kinds[kinds.upc == 1003].reset_index(drop=True)
+    )
+    # Fitted weeks: per-UPC residuals are +-log 2, so the smear is (1/2 + 2) / 2 = 1.25.
+    assert one(got[got.upc == 1001], FUTURE[1])["lift"] == pytest.approx(
+        expected_lift(model, 1.0, FUTURE[1]) * 1.25, rel=1e-9
+    )
+    # No usable fit at all: the smear changes nothing.
+    switch(monkeypatch, model, min_weeks=100)
+    pd.testing.assert_frame_equal(forecast(s, p, ALL, AS_OF), kinds)
+
+
+def test_pooled_smear_by_hand(monkeypatch):
+    model = "display_feature_discount"
+    s, p = regression_inputs(model)
+    switch(monkeypatch, model)
+    fit_switch(monkeypatch, smear=True)
+    got = forecast(s, p, ALL, AS_OF)
+    # Pooled intercept 1.5: log2 residuals are -0.5 +- 1 for 1001 and 0.5 +- 1 for 1002, equally often.
+    smear = (2**-1.5 + 2**-0.5 + 2**0.5 + 2**1.5) / 4
+    for week in FUTURE[:3]:
+        lift = min(expected_lift(model, 1.5, week) * smear, 64.0)
+        assert one(got[got.upc == 1003], week)["lift"] == pytest.approx(lift, rel=1e-9)
+
+
+def test_half_life_weighted_least_squares_by_hand(monkeypatch):
+    s, p = smear_inputs()
+    switch(monkeypatch, "display")
+    # H = 1: weights 0.5 ** age, so ago(20), ago(21), ago(22) weigh 4 : 2 : 1. The group mean at 0.5
+    # becomes (4 x 3 + 2 x 1 + 1 x 1) / 7 = 15/7 in log2; the group at 1.0 stays at 3.
+    fit_switch(monkeypatch, half_life=1)
+    got = forecast(s, p, [1001], AS_OF)
+    assert_product_rule(got)
+    expected = [8.0, 2 ** ((15 / 7 + 3) / 2), 2 ** (15 / 7)]
+    assert [one(got, w)["lift"] for w in FUTURE[:3]] == pytest.approx(expected, rel=1e-9)
+    # H = 52, the trial value: the same closed form with weights 0.5 ** (age / 52).
+    fit_switch(monkeypatch, half_life=52)
+    w = {k: 0.5 ** (k / 52) for k in (20, 21, 22)}
+    mean = (3 * w[20] + w[21] + w[22]) / sum(w.values())
+    got = forecast(s, p, [1001], AS_OF)
+    assert one(got, FUTURE[2])["lift"] == pytest.approx(2**mean, rel=1e-9)
+    assert one(got, FUTURE[1])["lift"] == pytest.approx(2 ** ((mean + 3) / 2), rel=1e-9)
+
+
+def test_half_life_ignores_shipments_after_as_of_plus_7(monkeypatch):
+    s, p = smear_inputs()
+    switch(monkeypatch, "display")
+    fit_switch(monkeypatch, half_life=1)
+    a = forecast(s, p, [1001], AS_OF)
+    # A shipment past as-of + 7 days is never read, so it enters neither the fit nor the weights.
+    later = ships({FUTURE[0]: 9_000, FUTURE[1]: 9_000})
+    pd.testing.assert_frame_equal(forecast(pd.concat([s, later], ignore_index=True), p, [1001], AS_OF), a)
+
+
+def test_half_life_keeps_the_count_and_rank_conditions_unweighted(monkeypatch):
+    # Six fit weeks, p = 2: with H = 1 their weights sum to about 2 ** -19, yet the fit is used.
+    s, p = smear_inputs()
+    switch(monkeypatch, "display")
+    fit_switch(monkeypatch, half_life=1)
+    assert fc.lift_sources(s, p, [1001], AS_OF).lift_source.tolist() == ["regression"] * 3 + ["none"] * 10
+    # Five fit weeks: no fit, with or without weights.
+    fewer = s[s.week_end_date != pd.Timestamp(ago(25) + WEEK)]
+    switch(monkeypatch, "kinds")
+    kinds = forecast(fewer, p, [1001], AS_OF)
+    switch(monkeypatch, "display")
+    pd.testing.assert_frame_equal(forecast(fewer, p, [1001], AS_OF), kinds)
+    # Rank deficient (feature 0 in every fit week): no fit, with or without weights.
+    s, p = regression_inputs("display")
+    switch(monkeypatch, "kinds")
+    kinds = forecast(s, p, ALL, AS_OF)
+    switch(monkeypatch, "display_feature")
+    fit_switch(monkeypatch, smear=True, half_life=52)
+    pd.testing.assert_frame_equal(forecast(s, p, ALL, AS_OF), kinds)
+
+
+def test_smear_and_half_life_together_by_hand(monkeypatch):
+    s, p = smear_inputs()
+    switch(monkeypatch, "display")
+    fit_switch(monkeypatch, smear=True, half_life=1)
+    got = forecast(s, p, [1001], AS_OF)
+    assert_product_rule(got)
+    # Weights relative to ago(25): 32, 16, 8 at display 0.5 (ratios 8, 2, 2) and 4, 2, 1 at 1.0.
+    # Weighted fit: 15/7 at 0.5 and 3 at 1.0; log2 residuals 6/7, -8/7, -8/7 and 0, 0, 0.
+    smear = (32 * 2 ** (6 / 7) + 24 * 2 ** (-8 / 7) + 7) / 63  # weighted mean, about 1.20
+    assert one(got, FUTURE[0])["lift"] == 8.0  # 8 x 1.20 clamped
+    assert one(got, FUTURE[1])["lift"] == pytest.approx(2 ** ((15 / 7 + 3) / 2) * smear, rel=1e-9)
+    assert one(got, FUTURE[2])["lift"] == pytest.approx(2 ** (15 / 7) * smear, rel=1e-9)
+
+
+def test_kinds_model_ignores_the_three_fit_switches(monkeypatch):
+    s, p = regression_inputs("display_feature_discount")
+    switch(monkeypatch, "kinds")
+    kinds, sources = forecast(s, p, ALL, AS_OF), fc.lift_sources(s, p, ALL, AS_OF)
+    fit_switch(monkeypatch, price="kinds", smear=True, half_life=52)
+    pd.testing.assert_frame_equal(forecast(s, p, ALL, AS_OF), kinds)
+    pd.testing.assert_frame_equal(fc.lift_sources(s, p, ALL, AS_OF), sources)
+
+
+@pytest.mark.parametrize(
+    "fit", [("kinds", False, None), ("regression", True, None), ("regression", False, 52), ("kinds", True, 52)]
+)
+def test_fit_switches_keep_baselines_promo_planned_and_off_promotion_weeks(monkeypatch, fit):
+    s, p = regression_inputs("display_feature_discount")
+    switch(monkeypatch, "display_feature_discount")
+    before = forecast(s, p, ALL, AS_OF)
+    fit_switch(monkeypatch, *fit)
+    got = forecast(s, p, ALL, AS_OF)
+    assert_product_rule(got)
+    pd.testing.assert_frame_equal(got[~got.promo_planned], before[~before.promo_planned])
+    pd.testing.assert_series_equal(got.baseline_units, before.baseline_units)
+    pd.testing.assert_series_equal(got.promo_planned, before.promo_planned)
+    # The fit and the smear read every shipment UPC, whatever `upcs` is.
+    for upc in ALL:
+        pd.testing.assert_frame_equal(forecast(s, p, [upc], AS_OF), got[got.upc == upc].reset_index(drop=True))

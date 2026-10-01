@@ -16,8 +16,9 @@ RAW = DATA / "raw" / "transactions.parquet"
 DB = DATA / "retailer" / "retailer.duckdb"
 M_FILES = ("products.parquet", "shipments.parquet", "promo_plan.parquet")
 TOP_KEYS = {"created_at", "manufacturer", "dev_end", "origins", "min_gain", "fixed", "candidates", "chosen"}
-CANDIDATE_KEYS = {"lift_model", "lift_intercept", "scored_origins", "aborted_origins", "cells",
-                  "regression_cells", "fallback_cells", "overall", "by_source", "by_promo_kind"}
+CANDIDATE_KEYS = {"name", "lift_price", "lift_smear", "lift_half_life_weeks", "scored_origins",
+                  "aborted_origins", "cells", "regression_cells", "fallback_cells", "price_cells", "overall",
+                  "by_promo", "by_source", "by_promo_kind"}
 
 pytestmark = [
     pytest.mark.realdata,
@@ -48,10 +49,13 @@ def test_tune_on_real_data(tmp_path, capsys):
     summary = json.loads((tmp_path / "evaluation" / "tune" / "summary.json").read_text())
     assert len(summary["origins"]) == 7
     assert set(summary) == TOP_KEYS
-    assert [(c["lift_model"], c["lift_intercept"]) for c in summary["candidates"]] == list(tune.CANDIDATES)
+    assert [c["name"] for c in summary["candidates"]] == [name for name, _ in tune.CANDIDATES]
+    assert len(summary["candidates"]) == 4
     for c in summary["candidates"]:
         assert set(c) == CANDIDATE_KEYS
         assert (c["scored_origins"], c["aborted_origins"]) == (7, 0)
     chosen = summary["chosen"]["manufacturer"]
-    assert (chosen["lift_model"], chosen["lift_intercept"]) in tune.CANDIDATES
+    swap = dict(tune.CANDIDATES)[chosen["name"]]
+    assert (chosen["lift_price"], chosen["lift_smear"], chosen["lift_half_life_weeks"]) == (
+        swap["LIFT_PRICE"], swap["LIFT_SMEAR"], swap["LIFT_HALF_LIFE_WEEKS"])
     assert _org_files() == before
