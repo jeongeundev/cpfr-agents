@@ -25,6 +25,8 @@ from test_retailer_consensus import (  # noqa: F401  (current_retailer_model is 
     URL,
     FakeManufacturer,
     _answer,
+    ENV,
+    _set_env,
     current_retailer_model,
     forecast_row,
     good_receipt,
@@ -482,3 +484,160 @@ def test_list_undelivered_after_real_runs(retailer_data_dir, undelivered):
     assert consensus.list_undelivered(retailer_data_dir, "GENERAL MI") == {"runs": []}
     resend(retailer_data_dir, FakeManufacturer(retailer_data_dir), got["run_id"])
     assert consensus.list_undelivered(retailer_data_dir, NAME) == {"runs": []}
+
+
+# --- planner tools -------------------------------------------------------------------------------
+
+
+def _planner_tools(data_dir, fake, as_of=AS_OF):
+    return {t.__name__: t for t in planner.build_tools(data_dir, URL, TOKEN, NAME, as_of=as_of, http_client=fake.client())}
+
+
+def test_resend_tool_passes_the_run_consensus_settings(retailer_data_dir):
+    tools = _planner_tools(retailer_data_dir, FakeManufacturer(retailer_data_dir))
+    captured = {}
+
+    async def capture(name, **kwargs):
+        captured[name] = kwargs
+        return {}
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(consensus, "run", lambda **kw: capture("run", **kw))
+        mp.setattr(consensus, "resend", lambda **kw: capture("resend", **kw))
+        asyncio.run(tools["run_consensus"]())
+        asyncio.run(tools["resend_consensus"](OTHER_RUN))
+    assert captured["resend"] == {**captured["run"], "run_id": OTHER_RUN}
+
+
+def test_resend_tool_end_to_end(retailer_data_dir, undelivered):
+    got, _, _ = undelivered
+    fake = FakeManufacturer(retailer_data_dir)
+    tools = _planner_tools(retailer_data_dir, fake)
+    assert tools["list_undelivered_consensus"]() == consensus.list_undelivered(retailer_data_dir, NAME)
+    assert [r["run_id"] for r in tools["list_undelivered_consensus"]()["runs"]] == [got["run_id"]]
+    out = asyncio.run(tools["resend_consensus"](got["run_id"]))
+    assert out == {"run_id": got["run_id"], "status": "sent", "reason": "ok", "delivered": True}
+    assert len(fake.pushed) == 1 and FREE_TEXT not in json.dumps(out)
+    assert tools["list_undelivered_consensus"]() == {"runs": []}
+
+
+@pytest.mark.parametrize("bad", [None, 7, ["x"], "not-a-uuid"])
+def test_resend_tool_bad_run_id_is_not_found(retailer_data_dir, undelivered, bad):
+    fake = FakeManufacturer(retailer_data_dir)
+    out = asyncio.run(_planner_tools(retailer_data_dir, fake)["resend_consensus"](bad))
+    assert (out["status"], out["reason"], out["delivered"]) == ("refused", "not_found", None)
+    assert out["run_id"] == (bad if isinstance(bad, str) else None)
+    assert fake.http_requests == 0
+
+
+# --- command line --------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def cli_env(monkeypatch):
+    for name in ENV:
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+def _cli(args, fake=None):
+    return consensus.main(args, http_client=fake.client() if fake else None)
+
+
+def test_cli_resend_delivered_exits_0(cli_env, retailer_data_dir, undelivered, capsys):
+    got, _, _ = undelivered
+    capsys.readouterr()
+    _set_env(cli_env, retailer_data_dir)
+    assert _cli(["--resend", got["run_id"]], FakeManufacturer(retailer_data_dir)) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"run_id": got["run_id"], "status": "sent", "reason": "ok", "delivered": True}
+
+
+def test_cli_resend_undelivered_exits_1(cli_env, retailer_data_dir, undelivered, capsys):
+    got, _, _ = undelivered
+    capsys.readouterr()
+    _set_env(cli_env, retailer_data_dir)
+    fake = FakeManufacturer(retailer_data_dir, receipt=receipt_of("deny", "forecast_mismatch"))
+    assert _cli(["--resend", got["run_id"]], fake) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert (out["status"], out["reason"], out["delivered"]) == ("sent", "forecast_mismatch", False)
+
+
+def test_cli_resend_refused_exits_1(cli_env, retailer_data_dir, capsys):
+    _set_env(cli_env, retailer_data_dir)
+    assert _cli(["--resend", OTHER_RUN], FakeManufacturer(retailer_data_dir)) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"run_id": OTHER_RUN, "status": "refused", "reason": "not_found", "delivered": None}
+
+
+def test_cli_resend_already_delivered_exits_0(cli_env, retailer_data_dir, capsys):
+    got = run(retailer_data_dir, FakeManufacturer(retailer_data_dir))
+    _set_env(cli_env, retailer_data_dir)
+    assert _cli(["--resend", got["run_id"]], FakeManufacturer(retailer_data_dir)) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert (out["status"], out["reason"], out["delivered"]) == ("refused", "already_delivered", True)
+
+
+def test_cli_undelivered_lists_exits_0(cli_env, retailer_data_dir, undelivered, capsys):
+    got, _, _ = undelivered
+    capsys.readouterr()
+    _set_env(cli_env, retailer_data_dir)
+    fake = FakeManufacturer(retailer_data_dir)
+    assert _cli(["--undelivered"], fake) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == consensus.list_undelivered(retailer_data_dir, NAME)
+    assert [r["run_id"] for r in out["runs"]] == [got["run_id"]]
+    assert fake.http_requests == 0
+
+
+def test_cli_undelivered_empty_exits_0(cli_env, retailer_data_dir, capsys):
+    _set_env(cli_env, retailer_data_dir)
+    assert _cli(["--undelivered"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"runs": []}
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--resend"],
+        ["--resend", OTHER_RUN, "--undelivered"],
+        ["--undelivered", "--resend", OTHER_RUN],
+        ["--resend", "--undelivered"],
+        ["--undelivered", "--undelivered"],
+        ["--resend", OTHER_RUN, OTHER_RUN],
+        ["--bogus"],
+        ["extra"],
+        ["--undelivered", "extra"],
+        ["-h"],
+    ],
+)
+def test_cli_bad_arguments_exit_2(cli_env, retailer_data_dir, capsys, args):
+    _set_env(cli_env, retailer_data_dir)
+    fake = FakeManufacturer(retailer_data_dir)
+    assert _cli(args, fake) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.count("\n") == 1
+    assert fake.http_requests == 0 and saved(retailer_data_dir) == []
+
+
+@pytest.mark.parametrize("args", [["--resend", OTHER_RUN], ["--undelivered"]])
+@pytest.mark.parametrize("missing", ["CPFR_MANUFACTURER_URL", "CPFR_MANUFACTURER_TOKEN", "CPFR_MANUFACTURER_NAME"])
+def test_cli_modes_missing_env_exit_2(cli_env, retailer_data_dir, capsys, args, missing):
+    _set_env(cli_env, retailer_data_dir, skip=missing)
+    assert _cli(args) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and missing in captured.err and captured.err.count("\n") == 1
+
+
+@pytest.mark.parametrize("args", [["--resend", OTHER_RUN], ["--undelivered"]])
+def test_cli_modes_config_errors_exit_2(cli_env, retailer_data_dir, tmp_path, capsys, args):
+    _set_env(cli_env, retailer_data_dir)
+    cli_env.setenv("CPFR_MANUFACTURER_NAME", "ACME FOODS")
+    assert _cli(args) == 2
+    assert capsys.readouterr().err.count("\n") == 1
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    _set_env(cli_env, empty)
+    assert _cli(args) == 2
+    assert capsys.readouterr().err.count("\n") == 1
+    assert not (empty / "retailer").exists()
