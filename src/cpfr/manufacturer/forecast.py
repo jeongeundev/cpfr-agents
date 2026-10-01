@@ -39,7 +39,24 @@ never enter, also in the per-week bases and the post-promotion factor. Per UPC:
   - "four_pooled": as "four", with one more step right after the weeks of k: the median over the
     weeks of k of every UPC in `shipments` pooled together (whatever `upcs` is; each UPC's ratios
     use its own base).
-  A single week is enough for a median.
+  A single week is enough for a median. This is the "kinds lift".
+- continuous lift, by LIFT_MODEL: "kinds" -> every promotion week takes the kinds lift (the other
+  LIFT_* switches are ignored). "display", "display_feature" and "display_feature_discount" fit
+  log(ratio) = intercept + sum(slope x input) by least squares, the inputs being the plan row's
+  [display_share], [display_share, feature_share] or [display_share, feature_share, avg_discount]:
+  - fit weeks: the promotion weeks (any sub-kind) up to the as-of week of every UPC in `shipments`
+    (whatever `upcs` is) whose ratio is defined and > 0, without weeks missing an input; each UPC's
+    ratios use its own base.
+  - LIFT_INTERCEPT "pooled": one intercept; "per_upc": one per UPC with fit weeks (shared slopes).
+    p = number of intercepts + number of inputs. The fit is used only when the number of fit weeks
+    is >= LIFT_MIN_WEEKS_PER_COEF x p and the design matrix has rank p.
+  - lift of a promotion forecast week: exp(fitted value at that week's plan inputs), clamped to
+    [min, max] of the fit ratios (no retransformation correction). The week takes the kinds lift
+    instead when there is no usable fit, the UPC has no fit week ("per_upc"), or an input of that
+    week is missing.
+  - LIFT_SHARE_STEP: None, or s -> display_share and feature_share are rounded to the nearest
+    multiple of s (round(x / s) x s) as fit and forecast inputs only; promotion weeks and sub-kinds
+    keep the raw shares.
 - post-promotion week: kind none, and the previous week is a promotion week. Post-promotion factor:
   median of proxy / base over the UPC's post-promotion weeks up to the as-of week; when it has none,
   the same median pooled over every UPC in `shipments` (whatever `upcs` is); 1 when none at all.
@@ -49,8 +66,14 @@ never enter, also in the per-week bases and the post-promotion factor. Per UPC:
   lift. `lift` is the multiplier applied that week; `promo_planned` says whether plan week f is a
   promotion week (post-promotion weeks are False). Sub-kind names never leave this module.
 
-BASELINE_WEEKS, LIFT_BASE, POST_PROMO, LEVEL_WEIGHT and LIFT_KINDS are read at call time, so an
-evaluation can patch the module attributes.
+The promotion weeks are the same under every LIFT_MODEL, so only the promotion weeks' `lift` and
+`forecast_units` depend on the LIFT_* switches. `lift_sources` reports, per forecast row, which lift
+a week took ("none" off promotion, "kinds" or "regression"); it shares the computation with
+`forecast` and only the evaluation calls it.
+
+BASELINE_WEEKS, LIFT_BASE, POST_PROMO, LEVEL_WEIGHT, LIFT_KINDS, LIFT_MODEL, LIFT_INTERCEPT,
+LIFT_MIN_WEEKS_PER_COEF and LIFT_SHARE_STEP are read at call time, so an evaluation can patch the
+module attributes.
 
 Rules are specified in docs/business-rules.md.
 """
@@ -69,11 +92,21 @@ LIFT_BASE = "per_week"  # "current" or "per_week"
 POST_PROMO = False
 LEVEL_WEIGHT = 0.25
 LIFT_KINDS = "four_pooled"  # "two", "four" or "four_pooled"
+LIFT_MODEL = "kinds"  # "kinds", "display", "display_feature" or "display_feature_discount"
+LIFT_INTERCEPT = "pooled"  # "pooled" or "per_upc"
+LIFT_MIN_WEEKS_PER_COEF = 3
+LIFT_SHARE_STEP = None  # None or a positive step for the fit's display/feature shares
 
 COLUMNS = ["upc", "week_end_date", "forecast_units", "baseline_units", "lift", "promo_planned"]
 SHARES = ["feature_share", "display_share", "tpr_share"]
 STRONG = ("both", "display", "feature")
 PROMO_KINDS = (*STRONG, "price")
+LIFT_INPUTS = {
+    "display": ["display_share"],
+    "display_feature": ["display_share", "feature_share"],
+    "display_feature_discount": ["display_share", "feature_share", "avg_discount"],
+}
+SOURCE_COLUMNS = ["upc", "week_end_date", "lift_source"]
 
 _WEEK = pd.Timedelta(days=7)
 
@@ -109,14 +142,19 @@ def _baseline(own: pd.DataFrame, kinds: dict[pd.Timestamp, str], as_of: pd.Times
     return LEVEL_WEIGHT * float(level.iloc[0]) + (1 - LEVEL_WEIGHT) * median
 
 
-def _ratios(own: pd.DataFrame, selected, kinds: dict[pd.Timestamp, str], baseline: float | None) -> list:
-    """(kind, proxy / base) of each selected week; the base follows LIFT_BASE, missing or 0 is skipped."""
+def _week_ratios(own: pd.DataFrame, selected, kinds: dict[pd.Timestamp, str], baseline: float | None) -> list:
+    """(sales week, kind, proxy / base) of each selected week; the base follows LIFT_BASE, missing or 0 is skipped."""
     rows = own[selected]
     if LIFT_BASE == "per_week":
         bases = [_baseline(own, kinds, w - _WEEK) for w in rows.sales_week]
     else:
         bases = [baseline] * len(rows)
-    return [(k, u / b) for k, u, b in zip(rows.kind, rows.units, bases) if b]
+    return [(w, k, u / b) for w, k, u, b in zip(rows.sales_week, rows.kind, rows.units, bases) if b]
+
+
+def _ratios(own: pd.DataFrame, selected, kinds: dict[pd.Timestamp, str], baseline: float | None) -> list:
+    """(kind, proxy / base) of each selected week; the base follows LIFT_BASE, missing or 0 is skipped."""
+    return [(k, r) for _, k, r in _week_ratios(own, selected, kinds, baseline)]
 
 
 def _lift(ratios: list, kind: str, pooled: dict[str, float | None]) -> float:
@@ -137,22 +175,68 @@ def _lift(ratios: list, kind: str, pooled: dict[str, float | None]) -> float:
     return next((v for v in steps if v is not None), 1.0)
 
 
+def _lift_inputs(promo_plan: pd.DataFrame) -> dict[tuple[int, pd.Timestamp], np.ndarray]:
+    """LIFT_MODEL's inputs per (UPC, promotion plan week), shares rounded by LIFT_SHARE_STEP."""
+    promo_plan = promo_plan[(promo_plan[SHARES].max(axis=1) >= PROMO_THRESHOLD).to_numpy()]
+    names = LIFT_INPUTS[LIFT_MODEL]
+    values = promo_plan[names].to_numpy(dtype=float, copy=True)
+    if LIFT_SHARE_STEP is not None:
+        for j, name in enumerate(names):
+            if name in ("display_share", "feature_share"):
+                values[:, j] = np.round(values[:, j] / LIFT_SHARE_STEP) * LIFT_SHARE_STEP
+    keys = zip(promo_plan.upc.astype("int64"), pd.to_datetime(promo_plan.week_end_date))
+    return {(int(u), w): v for (u, w), v in zip(keys, values)}
+
+
+def _fit(every: dict[int, list], inputs: dict) -> dict | None:
+    """Least-squares fit of log(ratio) on LIFT_MODEL's inputs; None when it may not be used."""
+    rows = [
+        (upc, inputs[(upc, w)], r)
+        for upc, ratios in every.items()
+        for w, _, r in ratios
+        if r > 0 and not np.isnan(inputs[(upc, w)]).any()
+    ]
+    fit_upcs = sorted({upc for upc, _, _ in rows})
+    groups = fit_upcs if LIFT_INTERCEPT == "per_upc" else [None]
+    p = len(groups) + len(LIFT_INPUTS[LIFT_MODEL])
+    if len(rows) < LIFT_MIN_WEEKS_PER_COEF * p:
+        return None
+    design = np.array(
+        [[float(LIFT_INTERCEPT != "per_upc" or upc == g) for g in groups] + list(x) for upc, x, _ in rows]
+    )
+    if np.linalg.matrix_rank(design) != p:
+        return None
+    ratios = np.array([r for _, _, r in rows])
+    coef = np.linalg.lstsq(design, np.log(ratios), rcond=None)[0]
+    return {
+        "intercepts": dict(zip(groups, coef[: len(groups)])),
+        "slopes": coef[len(groups) :],
+        "low": float(ratios.min()),
+        "high": float(ratios.max()),
+    }
+
+
+def _fit_lift(fit: dict | None, inputs: dict, upc: int, week: pd.Timestamp) -> float | None:
+    """The fitted lift of a promotion forecast week, or None when the week takes the kinds lift."""
+    if fit is None:
+        return None
+    intercept = fit["intercepts"].get(upc if LIFT_INTERCEPT == "per_upc" else None)
+    x = inputs[(upc, week)]
+    if intercept is None or np.isnan(x).any():
+        return None
+    return float(np.clip(np.exp(intercept + float(fit["slopes"] @ x)), fit["low"], fit["high"]))
+
+
 def _post_ratios(own: pd.DataFrame, kinds: dict[pd.Timestamp, str], baseline: float | None) -> list[float]:
     """proxy / base of each post-promotion week (kind none, previous week promoted)."""
     post = (own.kind == "none") & np.array([w - _WEEK in kinds for w in own.sales_week], dtype=bool)
     return [r for _, r in _ratios(own, post, kinds, baseline)]
 
 
-def forecast(
+def _rows(
     shipments: pd.DataFrame, promo_plan: pd.DataFrame, upcs: Iterable[int], effective_as_of: dt.date
-) -> pd.DataFrame:
-    """Forecast rows for the HORIZON_WEEKS weeks after `effective_as_of`, sorted by (upc, week_end_date).
-
-    `shipments` and `promo_plan` are the manufacturer's own rows; only `upcs` are forecast. The
-    pooled post-promotion factor and the "four_pooled" sub-kind pool read every UPC in `shipments`,
-    so a UPC's rows do not depend on which other UPCs are asked. A UPC without a sales proxy in the
-    recent window has no rows.
-    """
+) -> list[tuple]:
+    """(upc, week, forecast, baseline, lift, promo_planned, lift source) per forecast row, in order."""
     as_of = pd.Timestamp(effective_as_of)
     sales = pd.DataFrame(
         {
@@ -175,13 +259,20 @@ def forecast(
             own, kinds = own_rows(upc)
             post[upc] = _post_ratios(own, kinds, _baseline(own, kinds, as_of))
     pooled = _median([r for ratios in post.values() for r in ratios])
-    kind_pool: dict[str, float | None] = {}
-    if LIFT_KINDS == "four_pooled":
-        every = []
+    every: dict[int, list] = {}
+    if LIFT_KINDS == "four_pooled" or LIFT_MODEL != "kinds":
         for upc in sorted({int(u) for u in sales.upc}):
             own, kinds = own_rows(upc)
-            every += _ratios(own, own.kind != "none", kinds, _baseline(own, kinds, as_of))
-        kind_pool = {c: _median([r for k, r in every if k == c]) for c in PROMO_KINDS}
+            every[upc] = _week_ratios(own, own.kind != "none", kinds, _baseline(own, kinds, as_of))
+    kind_pool: dict[str, float | None] = {}
+    if LIFT_KINDS == "four_pooled":
+        pairs = [(k, r) for ratios in every.values() for _, k, r in ratios]
+        kind_pool = {c: _median([r for k, r in pairs if k == c]) for c in PROMO_KINDS}
+    inputs: dict = {}
+    fit = None
+    if LIFT_MODEL != "kinds":
+        inputs = _lift_inputs(promo_plan)
+        fit = _fit(every, inputs)
     rows = []
     for upc in sorted({int(u) for u in upcs}):
         own, kinds = own_rows(upc)
@@ -196,10 +287,26 @@ def forecast(
         for k in range(1, HORIZON_WEEKS + 1):
             week = as_of + k * _WEEK
             kind = kinds.get(week, "none")
-            lift = lifts[kind]
+            lift, source = lifts[kind], "none" if kind == "none" else "kinds"
             if POST_PROMO and kind == "none" and week - _WEEK in kinds:
                 lift = post_lift
-            rows.append((upc, week, baseline * lift, baseline, lift, week in kinds))
+            if source == "kinds" and (fitted := _fit_lift(fit, inputs, upc, week)) is not None:
+                lift, source = fitted, "regression"
+            rows.append((upc, week, baseline * lift, baseline, lift, week in kinds, source))
+    return rows
+
+
+def forecast(
+    shipments: pd.DataFrame, promo_plan: pd.DataFrame, upcs: Iterable[int], effective_as_of: dt.date
+) -> pd.DataFrame:
+    """Forecast rows for the HORIZON_WEEKS weeks after `effective_as_of`, sorted by (upc, week_end_date).
+
+    `shipments` and `promo_plan` are the manufacturer's own rows; only `upcs` are forecast. The
+    pooled post-promotion factor, the "four_pooled" sub-kind pool and the continuous-lift fit read
+    every UPC in `shipments`, so a UPC's rows do not depend on which other UPCs are asked. A UPC
+    without a sales proxy in the recent window has no rows.
+    """
+    rows = [row[:-1] for row in _rows(shipments, promo_plan, upcs, effective_as_of)]
     out = pd.DataFrame(rows, columns=COLUMNS)
     return out.astype(
         {
@@ -211,3 +318,16 @@ def forecast(
             "promo_planned": bool,
         }
     )
+
+
+def lift_sources(
+    shipments: pd.DataFrame, promo_plan: pd.DataFrame, upcs: Iterable[int], effective_as_of: dt.date
+) -> pd.DataFrame:
+    """The lift each `forecast` row took: "none" (not a promotion week), "kinds" or "regression".
+
+    Same inputs, rows and order as `forecast`, from the same computation. For the evaluation only;
+    organization code does not call it, so source names never reach a return or a message.
+    """
+    rows = [(r[0], r[1], r[-1]) for r in _rows(shipments, promo_plan, upcs, effective_as_of)]
+    out = pd.DataFrame(rows, columns=SOURCE_COLUMNS)
+    return out.astype({"upc": "int64", "week_end_date": "datetime64[ns]", "lift_source": object})

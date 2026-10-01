@@ -116,6 +116,7 @@ def manufacturer_current_model(monkeypatch):
     monkeypatch.setattr(m_forecast, "POST_PROMO", False)
     monkeypatch.setattr(m_forecast, "LEVEL_WEIGHT", 0.0)
     monkeypatch.setattr(m_forecast, "LIFT_KINDS", "two")
+    monkeypatch.setattr(m_forecast, "LIFT_MODEL", "kinds")
 
 
 def manufacturer_expected(base, promo):
@@ -278,6 +279,21 @@ def test_consensus_end_to_end(mixed_dir):
     assert _sent_upcs(sent) == set(OWN)
 
 
+def add_display_week(mixed_dir):
+    """1001 gets a past display week (display 0.7) at 4 x base besides the feature week at 2 x base."""
+    display_week = pd.Timestamp(WINDOW[3])
+    path = mixed_dir / "manufacturer" / "shipments.parquet"
+    ships = pd.read_parquet(path)
+    hit = (ships.upc == 1001) & (ships.week_end_date == display_week + WEEK)
+    ships.loc[hit, ["cases", "units"]] = [4 * MIXED_BASE[1001] // 12, 4 * MIXED_BASE[1001]]
+    ships.to_parquet(path)
+    path = mixed_dir / "manufacturer" / "promo_plan.parquet"
+    plan = pd.read_parquet(path)
+    hit = (plan.upc == 1001) & (plan.week_end_date == display_week)
+    plan.loc[hit, ["display_share", "avg_discount"]] = [0.7, 0.2]
+    plan.to_parquet(path)
+
+
 @pytest.mark.parametrize(("lift_kinds", "expected"), [("two", 720.0), ("four", 480.0), ("four_pooled", 480.0)])
 def test_responder_and_receive_check_agree_under_lift_kinds(mixed_dir, monkeypatch, lift_kinds, expected):
     # 1001 gets a past display week at 4 x base besides the feature week at 2 x base. Its planned feature
@@ -300,6 +316,28 @@ def test_responder_and_receive_check_agree_under_lift_kinds(mixed_dir, monkeypat
     assert (out["status"], out["reason"], out["delivered"]) == ("completed", "ok", True)
     cells = {(c["upc"], c["week_end_date"]): c for c in out["cells"]}
     assert cells[(1001, FUTURE[1])]["manufacturer_forecast"] == expected
+    assert _lines(m_audit.audit_path(mixed_dir))[-1]["reason"] == "ok"
+    [m_path] = _saved(mixed_dir / "manufacturer" / "consensus")
+    assert json.loads(m_path.read_text())["cells"] == out["cells"]
+
+
+def test_responder_and_receive_check_agree_under_a_regression_lift(mixed_dir, monkeypatch):
+    # Fit weeks over both UPCs (display share, ratio): 1001 (0, 2) and (0.7, 4), 1002 (0, 2). With one week
+    # per coefficient the pooled display fit is exact: log r = log 2 + d log 2 / 0.7, clamped to [2, 4].
+    add_display_week(mixed_dir)
+    monkeypatch.setattr(m_forecast, "LIFT_MODEL", "display")
+    monkeypatch.setattr(m_forecast, "LIFT_INTERCEPT", "pooled")
+    monkeypatch.setattr(m_forecast, "LIFT_MIN_WEEKS_PER_COEF", 1)
+
+    out = run_consensus(mixed_dir, ScriptedLlm(script=[answer_template, "forecast sent", answer_template, "plan sent"]))
+    assert (out["status"], out["reason"], out["delivered"]) == ("completed", "ok", True)
+    cells = {(c["upc"], c["week_end_date"]): c for c in out["cells"]}
+    assert cells[(1001, FUTURE[1])]["manufacturer_forecast"] == pytest.approx(480.0, rel=1e-9)  # display 0
+    assert cells[(1002, FUTURE[2])]["manufacturer_forecast"] == pytest.approx(336 * 2 ** (1 + 0.6 / 0.7), rel=1e-9)
+    ships = pd.read_parquet(mixed_dir / "manufacturer" / "shipments.parquet")
+    plan = pd.read_parquet(mixed_dir / "manufacturer" / "promo_plan.parquet")
+    sources = m_forecast.lift_sources(ships, plan, OWN, EFFECTIVE)
+    assert set(sources[sources.lift_source != "none"].lift_source) == {"regression"}
     assert _lines(m_audit.audit_path(mixed_dir))[-1]["reason"] == "ok"
     [m_path] = _saved(mixed_dir / "manufacturer" / "consensus")
     assert json.loads(m_path.read_text())["cells"] == out["cells"]

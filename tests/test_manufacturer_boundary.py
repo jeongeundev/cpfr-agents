@@ -107,3 +107,12 @@ def test_checker_passes_clean_module():
 def test_promo_threshold_matches_retailer_value():
     # The retailer side holds the same constant; each side pins it to 0.5 in its own test.
     assert PROMO_THRESHOLD == 0.5
+
+
+def test_organization_code_never_calls_lift_sources():
+    # lift_sources only counts lift sources for the evaluation; responder, server and the retailer's
+    # consensus never call it, so a source name cannot reach a return, a message or an export table.
+    org_files = [p for p, _ in _scanned_files() if p.name != "forecast.py"]
+    org_files += sorted((ROOT / "src" / "cpfr" / "retailer").rglob("*.py"))
+    assert any(p.name == "responder.py" for p in org_files) and any(p.name == "consensus.py" for p in org_files)
+    assert [p for p in org_files if "lift_sources" in p.read_text(encoding="utf-8")] == []

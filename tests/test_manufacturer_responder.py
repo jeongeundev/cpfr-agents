@@ -35,6 +35,7 @@ def current_model(monkeypatch):
     monkeypatch.setattr(fc, "POST_PROMO", False)
     monkeypatch.setattr(fc, "LEVEL_WEIGHT", 0.0)
     monkeypatch.setattr(fc, "LIFT_KINDS", "two")
+    monkeypatch.setattr(fc, "LIFT_MODEL", "kinds")
 
 
 @pytest.fixture
