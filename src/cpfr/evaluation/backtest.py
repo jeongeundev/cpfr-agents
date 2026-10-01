@@ -4,8 +4,8 @@
 summary.json} and prints the summary. cells.csv carries per-cell `promo` and `promo_kind`; the
 summary holds the `score` groups, `by_promo_kind` included, and `lift_sources`: how many scored
 promotion cells took the manufacturer's continuous-lift fit ("regression"), the kinds lift ("kinds")
-or the kinds lift for a price week under LIFT_PRICE "kinds" ("price"), counted by calling the manufacturer's `lift_sources` per origin on the whole shipment and
-plan files. Exit 0 when at least one origin is scored, 1 when none is, 2 when an input file is
+or the kinds lift for a price week under LIFT_PRICE "kinds" ("price"), counted by calling the
+manufacturer's `lift_sources` per origin on the whole shipment and plan files. Exit 0 when at least one origin is scored, 1 when none is, 2 when an input file is
 missing. Only chain-level cell values and aggregates are written.
 """
 
