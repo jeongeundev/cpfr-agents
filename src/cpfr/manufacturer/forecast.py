@@ -49,11 +49,17 @@ never enter, also in the per-week bases and the post-promotion factor. Per UPC:
     ratios use its own base.
   - LIFT_INTERCEPT "pooled": one intercept; "per_upc": one per UPC with fit weeks (shared slopes).
     p = number of intercepts + number of inputs. The fit is used only when the number of fit weeks
-    is >= LIFT_MIN_WEEKS_PER_COEF x p and the design matrix has rank p.
-  - lift of a promotion forecast week: exp(fitted value at that week's plan inputs), clamped to
-    [min, max] of the fit ratios (no retransformation correction). The week takes the kinds lift
-    instead when there is no usable fit, the UPC has no fit week ("per_upc"), or an input of that
+    is >= LIFT_MIN_WEEKS_PER_COEF x p and the design matrix has rank p (both without weights).
+  - LIFT_HALF_LIFE_WEEKS: None -> ordinary least squares; H -> weighted least squares, a fit week
+    weighing 0.5 ** (age / H), age = (as-of week - its sales week) in days / 7.
+  - LIFT_SMEAR: False -> smear factor 1; True -> the (same-weighted) mean of exp(residual) over the
+    fit weeks, residual = log(ratio) - fitted value.
+  - lift of a promotion forecast week: exp(fitted value at that week's plan inputs) x smear factor,
+    then clamped to [min, max] of the fit ratios (unweighted). The week takes the kinds lift instead
+    (no smear) when there is no usable fit, the UPC has no fit week ("per_upc"), or an input of that
     week is missing.
+  - LIFT_PRICE: "regression" -> price weeks are fitted like the others; "kinds" -> a price forecast
+    week always takes the kinds lift. Price weeks stay fit weeks either way.
   - LIFT_SHARE_STEP: None, or s -> display_share and feature_share are rounded to the nearest
     multiple of s (round(x / s) x s) as fit and forecast inputs only; promotion weeks and sub-kinds
     keep the raw shares.
@@ -68,12 +74,13 @@ never enter, also in the per-week bases and the post-promotion factor. Per UPC:
 
 The promotion weeks are the same under every LIFT_MODEL, so only the promotion weeks' `lift` and
 `forecast_units` depend on the LIFT_* switches. `lift_sources` reports, per forecast row, which lift
-a week took ("none" off promotion, "kinds" or "regression"); it shares the computation with
-`forecast` and only the evaluation calls it.
+a week took ("none" off promotion, "kinds" as the fallback or under LIFT_MODEL "kinds", "regression",
+or "price" for a price week that took the kinds lift because LIFT_PRICE is "kinds"); it shares the
+computation with `forecast` and only the evaluation calls it.
 
 BASELINE_WEEKS, LIFT_BASE, POST_PROMO, LEVEL_WEIGHT, LIFT_KINDS, LIFT_MODEL, LIFT_INTERCEPT,
-LIFT_MIN_WEEKS_PER_COEF and LIFT_SHARE_STEP are read at call time, so an evaluation can patch the
-module attributes.
+LIFT_MIN_WEEKS_PER_COEF, LIFT_SHARE_STEP, LIFT_PRICE, LIFT_SMEAR and LIFT_HALF_LIFE_WEEKS are read at
+call time, so an evaluation can patch the module attributes.
 
 Rules are specified in docs/business-rules.md.
 """
@@ -96,6 +103,9 @@ LIFT_MODEL = "display_feature_discount"  # "kinds", "display", "display_feature"
 LIFT_INTERCEPT = "pooled"  # "pooled" or "per_upc"
 LIFT_MIN_WEEKS_PER_COEF = 3
 LIFT_SHARE_STEP = None  # None or a positive step for the fit's display/feature shares
+LIFT_PRICE = "regression"  # "regression" or "kinds" (price promotion weeks take the kinds lift)
+LIFT_SMEAR = False  # True multiplies the fitted lift by the retransformation (smearing) factor
+LIFT_HALF_LIFE_WEEKS = None  # None or a positive half-life in weeks for the fit weights
 
 COLUMNS = ["upc", "week_end_date", "forecast_units", "baseline_units", "lift", "promo_planned"]
 SHARES = ["feature_share", "display_share", "tpr_share"]
@@ -188,29 +198,44 @@ def _lift_inputs(promo_plan: pd.DataFrame) -> dict[tuple[int, pd.Timestamp], np.
     return {(int(u), w): v for (u, w), v in zip(keys, values)}
 
 
-def _fit(every: dict[int, list], inputs: dict) -> dict | None:
-    """Least-squares fit of log(ratio) on LIFT_MODEL's inputs; None when it may not be used."""
+def _fit(every: dict[int, list], inputs: dict, as_of: pd.Timestamp) -> dict | None:
+    """(Weighted) least-squares fit of log(ratio) on LIFT_MODEL's inputs; None when it may not be used.
+
+    The week count and the rank are checked without weights; LIFT_HALF_LIFE_WEEKS only weights the fit
+    and the smearing factor.
+    """
     rows = [
-        (upc, inputs[(upc, w)], r)
+        (upc, inputs[(upc, w)], r, (as_of - w).days / 7)
         for upc, ratios in every.items()
         for w, _, r in ratios
         if r > 0 and not np.isnan(inputs[(upc, w)]).any()
     ]
-    fit_upcs = sorted({upc for upc, _, _ in rows})
+    fit_upcs = sorted({upc for upc, _, _, _ in rows})
     groups = fit_upcs if LIFT_INTERCEPT == "per_upc" else [None]
     p = len(groups) + len(LIFT_INPUTS[LIFT_MODEL])
     if len(rows) < LIFT_MIN_WEEKS_PER_COEF * p:
         return None
     design = np.array(
-        [[float(LIFT_INTERCEPT != "per_upc" or upc == g) for g in groups] + list(x) for upc, x, _ in rows]
+        [[float(LIFT_INTERCEPT != "per_upc" or upc == g) for g in groups] + list(x) for upc, x, _, _ in rows]
     )
     if np.linalg.matrix_rank(design) != p:
         return None
-    ratios = np.array([r for _, _, r in rows])
-    coef = np.linalg.lstsq(design, np.log(ratios), rcond=None)[0]
+    ratios = np.array([r for _, _, r, _ in rows])
+    target = np.log(ratios)
+    if LIFT_HALF_LIFE_WEEKS is None:
+        weights = np.ones(len(rows))
+        coef = np.linalg.lstsq(design, target, rcond=None)[0]
+    else:
+        weights = 0.5 ** (np.array([age for _, _, _, age in rows]) / LIFT_HALF_LIFE_WEEKS)
+        root = np.sqrt(weights)
+        coef = np.linalg.lstsq(design * root[:, None], target * root, rcond=None)[0]
+    smear = 1.0
+    if LIFT_SMEAR:
+        smear = float(np.average(np.exp(target - design @ coef), weights=weights))
     return {
         "intercepts": dict(zip(groups, coef[: len(groups)])),
         "slopes": coef[len(groups) :],
+        "smear": smear,
         "low": float(ratios.min()),
         "high": float(ratios.max()),
     }
@@ -224,7 +249,7 @@ def _fit_lift(fit: dict | None, inputs: dict, upc: int, week: pd.Timestamp) -> f
     x = inputs[(upc, week)]
     if intercept is None or np.isnan(x).any():
         return None
-    return float(np.clip(np.exp(intercept + float(fit["slopes"] @ x)), fit["low"], fit["high"]))
+    return float(np.clip(np.exp(intercept + float(fit["slopes"] @ x)) * fit["smear"], fit["low"], fit["high"]))
 
 
 def _post_ratios(own: pd.DataFrame, kinds: dict[pd.Timestamp, str], baseline: float | None) -> list[float]:
@@ -272,7 +297,7 @@ def _rows(
     fit = None
     if LIFT_MODEL != "kinds":
         inputs = _lift_inputs(promo_plan)
-        fit = _fit(every, inputs)
+        fit = _fit(every, inputs, as_of)
     rows = []
     for upc in sorted({int(u) for u in upcs}):
         own, kinds = own_rows(upc)
@@ -290,7 +315,9 @@ def _rows(
             lift, source = lifts[kind], "none" if kind == "none" else "kinds"
             if POST_PROMO and kind == "none" and week - _WEEK in kinds:
                 lift = post_lift
-            if source == "kinds" and (fitted := _fit_lift(fit, inputs, upc, week)) is not None:
+            if source == "kinds" and LIFT_MODEL != "kinds" and LIFT_PRICE == "kinds" and kind == "price":
+                source = "price"
+            elif source == "kinds" and (fitted := _fit_lift(fit, inputs, upc, week)) is not None:
                 lift, source = fitted, "regression"
             rows.append((upc, week, baseline * lift, baseline, lift, week in kinds, source))
     return rows
@@ -323,7 +350,7 @@ def forecast(
 def lift_sources(
     shipments: pd.DataFrame, promo_plan: pd.DataFrame, upcs: Iterable[int], effective_as_of: dt.date
 ) -> pd.DataFrame:
-    """The lift each `forecast` row took: "none" (not a promotion week), "kinds" or "regression".
+    """The lift each `forecast` row took: "none" (not a promotion week), "kinds", "regression" or "price".
 
     Same inputs, rows and order as `forecast`, from the same computation. For the evaluation only;
     organization code does not call it, so source names never reach a return or a message.
